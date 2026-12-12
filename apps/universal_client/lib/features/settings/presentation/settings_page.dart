@@ -1,7 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/providers/app_providers.dart';
+import '../../../core/network/agent_workspace.dart';
+import '../../../core/network/api_providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/page_frame.dart';
 import '../../../core/widgets/surface_card.dart';
@@ -48,12 +51,12 @@ class SettingsPage extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Nithin',
+                      'Aster account',
                       style: Theme.of(context).textTheme.titleSmall
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      'Personal workspace · Demo profile',
+                      'Sign in to load your private tasks and approvals.',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -61,10 +64,12 @@ class SettingsPage extends ConsumerWidget {
                   ],
                 ),
               ),
-              const DemoBadge(label: 'LOCAL PREVIEW'),
+              const DemoBadge(label: 'BACKEND CONTROLLED'),
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        const _AuthenticationSection(),
         const SizedBox(height: 22),
         Text(
           'Appearance',
@@ -146,6 +151,166 @@ class SettingsPage extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _AuthenticationSection extends ConsumerStatefulWidget {
+  const _AuthenticationSection();
+
+  @override
+  ConsumerState<_AuthenticationSection> createState() =>
+      _AuthenticationSectionState();
+}
+
+class _AuthenticationSectionState
+    extends ConsumerState<_AuthenticationSection> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _busy = false;
+  String? _message;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _signIn({required bool createAccount}) async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final auth = Supabase.instance.client.auth;
+      if (createAccount) {
+        final response = await auth.signUp(
+          email: _email.text.trim(),
+          password: _password.text,
+        );
+        if (response.session == null) {
+          _message = 'Check your email to confirm the account, then sign in.';
+        } else {
+          _message = 'Account created and signed in.';
+        }
+      } else {
+        await auth.signInWithPassword(
+          email: _email.text.trim(),
+          password: _password.text,
+        );
+        _message = 'Signed in. Your backend tasks are loading.';
+      }
+      ref.invalidate(agentWorkspaceProvider);
+    } on AuthException catch (error) {
+      _message = error.message;
+    } catch (_) {
+      _message =
+          'Authentication could not be completed. Check your connection.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final client = ref.read(apiClientProvider);
+    if (!client.hasSupabaseAuth) {
+      return SurfaceCard(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.info_outline_rounded),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                client.hasAuth
+                    ? 'Local development authentication is active. Do not use this token mode for a deployed app.'
+                    : 'Supabase sign-in is not configured. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to enable account sign-in.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            const DemoBadge(label: 'DEV AUTH'),
+          ],
+        ),
+      );
+    }
+
+    final session = Supabase.instance.client.auth.currentSession;
+    if (session != null) {
+      return SurfaceCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              session.user.email ?? 'Signed-in account',
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Supabase Auth session. Aster sends the access token to its backend over the configured API connection.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      await Supabase.instance.client.auth.signOut();
+                      ref.invalidate(agentWorkspaceProvider);
+                      if (mounted) setState(() => _message = 'Signed out.');
+                    },
+              icon: const Icon(Icons.logout_rounded, size: 17),
+              label: const Text('Sign out'),
+            ),
+            if (_message != null) Text(_message!),
+          ],
+        ),
+      );
+    }
+
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Connect your account',
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _email,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            decoration: const InputDecoration(labelText: 'Email'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            autofillHints: const [AutofillHints.password],
+            decoration: const InputDecoration(labelText: 'Password'),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                onPressed: _busy ? null : () => _signIn(createAccount: false),
+                child: Text(_busy ? 'Connecting…' : 'Sign in'),
+              ),
+              OutlinedButton(
+                onPressed: _busy ? null : () => _signIn(createAccount: true),
+                child: const Text('Create account'),
+              ),
+            ],
+          ),
+          if (_message != null) ...[const SizedBox(height: 8), Text(_message!)],
+        ],
+      ),
     );
   }
 }

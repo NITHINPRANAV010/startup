@@ -2,6 +2,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:universal_agentic_ai/app/aster_app.dart';
+import 'package:universal_agentic_ai/core/network/agent_workspace.dart';
+
+class _TestWorkspaceController extends AgentWorkspaceController {
+  @override
+  Future<AgentWorkspaceState> build() async => const AgentWorkspaceState(
+    backendOnline: false,
+    authReady: false,
+    aiMode: 'unknown',
+    message: 'Backend is unavailable in this widget test.',
+  );
+}
+
+Widget _testApp() => ProviderScope(
+  overrides: [
+    agentWorkspaceProvider.overrideWith(_TestWorkspaceController.new),
+  ],
+  child: const AsterApp(),
+);
 
 void main() {
   testWidgets('assistant renders a clearly labeled sample workflow', (
@@ -12,13 +30,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AsterApp()));
+    await tester.pumpWidget(_testApp());
     await tester.pumpAndSettle();
 
     expect(find.text('Make room for\nwhat matters.'), findsOneWidget);
-    expect(find.text('SIMULATED'), findsOneWidget);
-    expect(find.text('NOT CREATED'), findsOneWidget);
-    expect(find.text('TASK CONTEXT'), findsOneWidget);
+    expect(find.text('Backend offline'), findsOneWidget);
+    expect(find.text('Your task workspace'), findsOneWidget);
   });
 
   testWidgets('mobile uses bottom navigation and desktop uses sidebar', (
@@ -29,7 +46,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AsterApp()));
+    await tester.pumpWidget(_testApp());
     await tester.pumpAndSettle();
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('WORKSPACE'), findsNothing);
@@ -46,7 +63,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AsterApp()));
+    await tester.pumpWidget(_testApp());
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Toggle theme'));
     await tester.pumpAndSettle();
@@ -63,7 +80,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AsterApp()));
+    await tester.pumpWidget(_testApp());
     await tester.pumpAndSettle();
 
     await tester.tap(
@@ -73,7 +90,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Recent tasks'), findsOneWidget);
+    expect(
+      find.text('Backend is unavailable in this widget test.'),
+      findsOneWidget,
+    );
 
     await tester.tap(
       find.descendant(
@@ -82,6 +102,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1 request to review'), findsOneWidget);
+    expect(find.text('0 requests to review'), findsOneWidget);
   });
 }

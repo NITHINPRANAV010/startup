@@ -27,3 +27,15 @@ The client uses a centralized Dio provider and hand-written typed models for com
 - Android release and debug APK builds entered Gradle assembly but made no visible progress or output APK during the attempts; both were stopped. Android APK output remains unverified. Check Gradle/network diagnostics and Android SDK licenses before retrying. Doctor had reported unaccepted licenses and duplicate ADB paths.
 
 The official Flutter CLI and `flutter doctor -v` are the environment gate. Record each detected toolchain issue; do not claim a target builds until its build has succeeded. Windows ARM64 target support is listed by Flutter, but this host currently exposes only a `windows-x64` device; verify native ARM64 output when a project and compatible build toolchain are available. iOS/macOS signing requires Apple tooling; Linux builds require a Linux environment.
+
+## Milestone 3 verification
+
+- Dart formatting: passed for `lib/` and `test/` using the bundled Dart 3.14.3 executable. The shell PATH was stale, so the SDK executable was called by full path.
+- Flutter analysis: passed with no issues.
+- Flutter tests: 12 unit, API-contract, and widget tests passed with `--no-pub --no-test-assets`.
+- Backend checks: Ruff passed; 17 pytest cases passed, including Gemini function-call parsing with a fake SDK response, simulated Calendar approval and verification, restart-safe, exact-slot, and timezone preflight, user isolation, idempotency, WebSocket event replay, rejection, cancellation, and tool failure handling.
+- Flutter Web production build: not verified for the final UI. A prior M3 build passed before the final workflow component changes; subsequent release builds hit a locked OneDrive `assets` directory or stalled without producing a bundle when directed to a clean scratch folder.
+- Windows build: blocked before compilation because Windows Developer Mode/symlink support is disabled. Visual Studio’s Desktop development with C++ workload is also missing per `flutter doctor -v`. The SDK reports a Windows x64 host target on this ARM64 laptop; native ARM64 output is unverified.
+- Android debug APK: Gradle reached `assembleDebug`, then produced no further output or APK for over two minutes; the attempt was stopped. Android build remains unverified, with SDK license and duplicate ADB issues from `flutter doctor -v` still to resolve.
+- `flutter pub get` previously resolved package metadata but could not replace the generated Windows plugin symlink directory because it is a read-only OneDrive cloud placeholder. Web analyze, tests, and build succeeded using the resolved package config. Retry package resolution from a local non-synced checkout or after clearing the generated placeholder safely.
+- Gemini API key, Supabase project credentials, and Google OAuth credentials are absent. Live model, real sign-in, and external Calendar write/verification have not been tested or implemented; current action adapters are simulated.

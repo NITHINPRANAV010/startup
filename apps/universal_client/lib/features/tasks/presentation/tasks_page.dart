@@ -1,89 +1,112 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/task_models.dart';
+import '../../../core/network/agent_workspace.dart';
 import '../../../core/theme/app_tokens.dart';
-import '../../../core/widgets/execution_boundary_note.dart';
 import '../../../core/widgets/page_frame.dart';
 import '../../../core/widgets/surface_card.dart';
 
-class TasksPage extends StatelessWidget {
+class TasksPage extends ConsumerWidget {
   const TasksPage({super.key});
 
   @override
-  Widget build(BuildContext context) => PageFrame(
-    children: [
-      const PageHeading(
-        eyebrow: 'Your work',
-        title: 'Tasks',
-        description:
-            'See what is in motion, what needs you, and what is complete.',
-      ),
-      const SizedBox(height: 24),
-      Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: const [
-          _TaskMetric(
-            value: '02',
-            label: 'In progress',
-            icon: Icons.play_circle_outline,
-          ),
-          _TaskMetric(
-            value: '01',
-            label: 'Needs approval',
-            icon: Icons.gpp_maybe_outlined,
-            color: AppTokens.amber,
-          ),
-          _TaskMetric(
-            value: '08',
-            label: 'Completed',
-            icon: Icons.task_alt_rounded,
-          ),
-        ],
-      ),
-      const SizedBox(height: 27),
-      Row(
-        children: [
-          Expanded(
+  Widget build(BuildContext context, WidgetRef ref) {
+    final asyncWorkspace = ref.watch(agentWorkspaceProvider);
+    final workspace = asyncWorkspace.asData?.value;
+    final tasks = workspace?.tasks ?? const <TaskSnapshot>[];
+    final active = tasks
+        .where(
+          (task) => !{
+            TaskStatus.completed,
+            TaskStatus.failed,
+            TaskStatus.cancelled,
+            TaskStatus.rejected,
+          }.contains(task.status),
+        )
+        .length;
+    final pending = tasks
+        .where((task) => task.status == TaskStatus.waitingForApproval)
+        .length;
+    final completed = tasks
+        .where((task) => task.status == TaskStatus.completed)
+        .length;
+    return PageFrame(
+      children: [
+        const PageHeading(
+          eyebrow: 'Your work',
+          title: 'Tasks',
+          description:
+              'See what is in motion, what needs you, and what is complete.',
+        ),
+        const SizedBox(height: 24),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            _TaskMetric(
+              value: '$active',
+              label: 'In progress',
+              icon: Icons.play_circle_outline,
+            ),
+            _TaskMetric(
+              value: '$pending',
+              label: 'Needs approval',
+              icon: Icons.gpp_maybe_outlined,
+              color: AppTokens.amber,
+            ),
+            _TaskMetric(
+              value: '$completed',
+              label: 'Completed',
+              icon: Icons.task_alt_rounded,
+            ),
+          ],
+        ),
+        const SizedBox(height: 27),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Recent tasks',
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Refresh tasks',
+              onPressed: () =>
+                  ref.read(agentWorkspaceProvider.notifier).refresh(),
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+            if (workspace?.aiMode == 'mock') const DemoBadge(label: 'MOCK AI'),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (workspace?.message != null && tasks.isEmpty)
+          SurfaceCard(child: Text(workspace!.message!))
+        else if (tasks.isEmpty)
+          const SurfaceCard(
             child: Text(
-              'Recent tasks',
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
+              'No backend tasks yet. Submit a command in Assistant to start one.',
+            ),
+          )
+        else
+          ...tasks.map(
+            (task) => Padding(
+              padding: const EdgeInsets.only(bottom: 9),
+              child: _TaskRow(
+                task: task,
+                onTap: () {
+                  ref.read(agentWorkspaceProvider.notifier).selectTask(task);
+                  context.go('/assistant');
+                },
+              ),
             ),
           ),
-          const DemoBadge(label: 'SAMPLE DATA'),
-        ],
-      ),
-      const SizedBox(height: 12),
-      const _TaskRow(
-        icon: Icons.calendar_month_outlined,
-        title: 'Schedule a project kickoff',
-        detail: 'Google Calendar · Proposed for Thu, 18 Dec',
-        status: 'Awaiting approval',
-        color: AppTokens.amber,
-        time: 'Just now',
-      ),
-      const SizedBox(height: 9),
-      const _TaskRow(
-        icon: Icons.summarize_outlined,
-        title: 'Prepare a morning briefing',
-        detail: 'Calendar summary · Demo only',
-        status: 'Completed',
-        color: AppTokens.forest,
-        time: 'Yesterday',
-      ),
-      const SizedBox(height: 9),
-      const _TaskRow(
-        icon: Icons.mail_outline_rounded,
-        title: 'Draft a follow-up email',
-        detail: 'Email draft · Not sent',
-        status: 'Draft ready',
-        color: AppTokens.forest,
-        time: 'Yesterday',
-      ),
-      const SizedBox(height: 16),
-      const ExecutionBoundaryNote(),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class _TaskMetric extends StatelessWidget {
@@ -128,70 +151,75 @@ class _TaskMetric extends StatelessWidget {
 }
 
 class _TaskRow extends StatelessWidget {
-  const _TaskRow({
-    required this.icon,
-    required this.title,
-    required this.detail,
-    required this.status,
-    required this.color,
-    required this.time,
-  });
-  final IconData icon;
-  final String title;
-  final String detail;
-  final String status;
-  final Color color;
-  final String time;
+  const _TaskRow({required this.task, required this.onTap});
+  final TaskSnapshot task;
+  final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => SurfaceCard(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-    child: Row(
-      children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: .11),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: color, size: 20),
-        ),
-        const SizedBox(width: 13),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: Theme.of(context).textTheme.labelLarge
-                    ?.copyWith(fontWeight: FontWeight.w700),
+  Widget build(BuildContext context) {
+    final color = switch (task.status) {
+      TaskStatus.waitingForApproval ||
+      TaskStatus.waitingForInput => AppTokens.amber,
+      TaskStatus.failed ||
+      TaskStatus.cancelled ||
+      TaskStatus.rejected => AppTokens.red,
+      _ => AppTokens.forest,
+    };
+    return SurfaceCard(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: .11),
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(height: 4),
-              Text(
-                detail,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (MediaQuery.sizeOf(context).width > 620) ...[
-          StatusPill(label: status, color: color),
-          const SizedBox(width: 14),
-          Text(
-            time,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              child: Icon(Icons.auto_awesome_outlined, color: color, size: 20),
             ),
-          ),
-        ] else
-          Icon(
-            Icons.chevron_right,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-      ],
-    ),
-  );
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    task.command,
+                    style: Theme.of(context).textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    task.summary ?? 'Task ${task.id}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (MediaQuery.sizeOf(context).width > 620)
+              StatusPill(label: _label(task.status), color: color)
+            else
+              Icon(
+                Icons.chevron_right,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
+
+String _label(TaskStatus status) => status.name
+    .replaceAllMapped(
+      RegExp(r'[A-Z]'),
+      (match) => ' ${match.group(0)!.toLowerCase()}',
+    )
+    .replaceFirst(status.name[0], status.name[0].toUpperCase());

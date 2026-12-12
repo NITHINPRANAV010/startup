@@ -31,21 +31,33 @@ void main() {
       expect(decoded.location, event.location);
     });
 
+    test('calendar action preview preserves the proposed wall time', () {
+      final preview = CalendarEventPreview.fromAction({
+        'title': 'Team planning',
+        'start_at': '2026-12-13T18:00:00+05:30',
+        'end_at': '2026-12-13T18:30:00+05:30',
+        'timezone': 'Asia/Kolkata',
+      });
+
+      expect(preview.dateLabel, '2026-12-13');
+      expect(preview.timeLabel, '18:00 – 18:30 · Asia/Kolkata');
+    });
+
     test('task snapshots decode status and ordered steps', () {
       final snapshot = TaskSnapshot.fromJson({
         'task_id': 'task-1',
         'command': 'Create a kickoff event',
-        'status': 'awaiting_approval',
+        'status': 'waiting_for_approval',
         'sequence': 4,
         'steps': [
           {'title': 'Plan', 'detail': 'Prepare a draft'},
         ],
       });
 
-      expect(snapshot.status, TaskStatus.awaitingApproval);
+      expect(snapshot.status, TaskStatus.waitingForApproval);
       expect(snapshot.sequence, 4);
       expect(snapshot.steps.single.title, 'Plan');
-      expect(snapshot.toJson()['status'], 'awaiting_approval');
+      expect(snapshot.toJson()['status'], 'waiting_for_approval');
     });
 
     test('unknown event data stays typed as an inert payload', () {

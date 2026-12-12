@@ -1,12 +1,22 @@
 enum TaskStatus {
+  created,
   planning,
-  awaitingApproval,
+  waitingForInput,
+  waitingForApproval,
   executing,
   verifying,
   completed,
   failed,
   cancelled,
+  rejected,
   unknown,
+}
+
+Map<String, Object?> _asObjectMap(Object? value) {
+  if (value is Map) {
+    return value.map((key, value) => MapEntry(key.toString(), value));
+  }
+  return const {};
 }
 
 class CommandRequest {
@@ -61,6 +71,23 @@ class CalendarEventPreview {
         location: json['location'] as String?,
       );
 
+  factory CalendarEventPreview.fromAction(Map<String, Object?> action) {
+    final start = _wallClockParts(action['start_at'] as String? ?? '');
+    final end = _wallClockParts(action['end_at'] as String? ?? '');
+    final timeLabel = start == null
+        ? ''
+        : '${start.time}${end == null ? '' : ' – ${end.time}'} · ${action['timezone'] ?? ''}';
+    return CalendarEventPreview(
+      title: action['title'] as String? ?? 'Calendar event',
+      dateLabel: start?.date ?? '',
+      timeLabel: timeLabel,
+      attendees: (action['attendees'] as List<Object?>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false),
+      location: action['location'] as String?,
+    );
+  }
+
   Map<String, Object?> toJson() => {
     'title': title,
     'date_label': dateLabel,
@@ -70,39 +97,68 @@ class CalendarEventPreview {
   };
 }
 
-class ApprovalRequest {
-  const ApprovalRequest({
+({String date, String time})? _wallClockParts(String value) {
+  final match = RegExp(r'^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})')
+      .firstMatch(value);
+  if (match == null) return null;
+  return (date: match.group(1)!, time: '${match.group(2)}:${match.group(3)}');
+}
+
+class ApprovalSummary {
+  const ApprovalSummary({
     required this.id,
     required this.action,
+    required this.parameters,
     required this.expiresAt,
-    required this.event,
+    required this.status,
   });
 
   final String id;
   final String action;
+  final Map<String, Object?> parameters;
   final DateTime expiresAt;
-  final CalendarEventPreview event;
+  final String status;
 
-  factory ApprovalRequest.fromJson(Map<String, Object?> json) =>
-      ApprovalRequest(
+  factory ApprovalSummary.fromJson(Map<String, Object?> json) =>
+      ApprovalSummary(
         id: json['approval_id'] as String? ?? '',
         action: json['action'] as String? ?? '',
+        parameters: _asObjectMap(json['parameters']),
         expiresAt:
             DateTime.tryParse(json['expires_at'] as String? ?? '') ??
-            DateTime.fromMillisecondsSinceEpoch(0),
-        event: CalendarEventPreview.fromJson(
-          (json['event'] as Map<Object?, Object?>? ?? const {}).map(
-            (key, value) => MapEntry(key.toString(), value),
-          ),
-        ),
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        status: json['status'] as String? ?? 'unknown',
       );
+}
 
-  Map<String, Object?> toJson() => {
-    'approval_id': id,
-    'action': action,
-    'expires_at': expiresAt.toUtc().toIso8601String(),
-    'event': event.toJson(),
-  };
+class ApprovalInboxItem {
+  const ApprovalInboxItem({
+    required this.id,
+    required this.taskId,
+    required this.action,
+    required this.parameters,
+    required this.expiresAt,
+    required this.status,
+  });
+
+  final String id;
+  final String taskId;
+  final String action;
+  final Map<String, Object?> parameters;
+  final DateTime expiresAt;
+  final String status;
+
+  factory ApprovalInboxItem.fromJson(Map<String, Object?> json) =>
+      ApprovalInboxItem(
+        id: json['approval_id'] as String? ?? '',
+        taskId: json['task_id'] as String? ?? '',
+        action: json['action'] as String? ?? '',
+        parameters: _asObjectMap(json['parameters']),
+        expiresAt:
+            DateTime.tryParse(json['expires_at'] as String? ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        status: json['status'] as String? ?? 'unknown',
+      );
 }
 
 class TaskSnapshot {
@@ -112,6 +168,14 @@ class TaskSnapshot {
     required this.status,
     required this.sequence,
     required this.steps,
+    this.summary,
+    this.selectedTools = const [],
+    this.result,
+    this.errorCode,
+    this.simulated = false,
+    this.approval,
+    this.createdAt,
+    this.updatedAt,
   });
 
   final String id;
@@ -119,6 +183,14 @@ class TaskSnapshot {
   final TaskStatus status;
   final int sequence;
   final List<TaskStep> steps;
+  final String? summary;
+  final List<String> selectedTools;
+  final Map<String, Object?>? result;
+  final String? errorCode;
+  final bool simulated;
+  final ApprovalSummary? approval;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
   factory TaskSnapshot.fromJson(Map<String, Object?> json) {
     final statusName = json['status'] as String? ?? 'planning';
@@ -127,19 +199,28 @@ class TaskSnapshot {
           _toApiName(value.name) == statusName || value.name == statusName,
       orElse: () => TaskStatus.unknown,
     );
+    final approvalJson = json['approval'];
+    final steps = (json['steps'] as List<Object?>? ?? const [])
+        .map((value) => TaskStep.fromJson(_asObjectMap(value)))
+        .toList(growable: false);
     return TaskSnapshot(
       id: json['task_id'] as String? ?? '',
       command: json['command'] as String? ?? '',
       status: status,
       sequence: json['sequence'] as int? ?? 0,
-      steps: (json['steps'] as List<Object?>? ?? const [])
-          .whereType<Map<Object?, Object?>>()
-          .map(
-            (value) => TaskStep.fromJson(
-              value.map((key, value) => MapEntry(key.toString(), value)),
-            ),
-          )
+      steps: steps,
+      summary: json['summary'] as String?,
+      selectedTools: (json['selected_tools'] as List<Object?>? ?? const [])
+          .whereType<String>()
           .toList(growable: false),
+      result: json['result'] == null ? null : _asObjectMap(json['result']),
+      errorCode: json['error_code'] as String?,
+      simulated: json['simulated'] as bool? ?? false,
+      approval: approvalJson == null
+          ? null
+          : ApprovalSummary.fromJson(_asObjectMap(approvalJson)),
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? ''),
     );
   }
 
@@ -148,7 +229,23 @@ class TaskSnapshot {
     'command': command,
     'status': _toApiName(status.name),
     'sequence': sequence,
+    'summary': summary,
     'steps': steps.map((step) => step.toJson()).toList(growable: false),
+    'selected_tools': selectedTools,
+    'result': result,
+    'error_code': errorCode,
+    'simulated': simulated,
+    'approval': approval == null
+        ? null
+        : {
+            'approval_id': approval!.id,
+            'action': approval!.action,
+            'parameters': approval!.parameters,
+            'expires_at': approval!.expiresAt.toUtc().toIso8601String(),
+            'status': approval!.status,
+          },
+    'created_at': createdAt?.toUtc().toIso8601String(),
+    'updated_at': updatedAt?.toUtc().toIso8601String(),
   };
 }
 
@@ -183,9 +280,7 @@ class TaskEventEnvelope {
             DateTime.tryParse(json['occurred_at'] as String? ?? '') ??
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
         type: json['type'] as String? ?? 'unknown',
-        data: (json['data'] as Map<Object?, Object?>? ?? const {}).map(
-          (key, value) => MapEntry(key.toString(), value),
-        ),
+        data: _asObjectMap(json['data']),
       );
 
   Map<String, Object?> toJson() => {

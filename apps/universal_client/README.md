@@ -1,21 +1,19 @@
-# Aster Flutter client
+# Flutter client
 
-Cross-platform Flutter shell for the Aster personal AI assistant. The current workflow is a clearly labeled frontend demo; the FastAPI backend is not connected yet, and sample approvals or results do not execute external actions.
+Adaptive Flutter client for the Aster personal assistant. Commands, task snapshots, approvals, cancellation, and activity come from the FastAPI backend. All registered external-action adapters are currently simulated and labeled in the UI.
 
-## Run the Web client
+## Run against the local backend
+
+Start the backend using [backend setup](../../backend/README.md), then from this directory:
 
 ```powershell
 flutter pub get
-flutter run -d chrome
+flutter run -d chrome --web-port=5217 `
+  --dart-define=API_BASE_URL=http://localhost:8000 `
+  --dart-define=API_AUTH_TOKEN=your-local-development-token
 ```
 
-To configure the API base URL for future backend connectivity:
-
-```powershell
-flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:8000
-```
-
-For Android emulator access to a backend running on the host, use `http://10.0.2.2:8000` as the API base URL.
+Use the same value for `API_AUTH_TOKEN` and the backend’s local-only `DEV_AUTH_TOKEN`. The web port matches the example backend CORS configuration. For Android emulators, set `API_BASE_URL=http://10.0.2.2:8000`. Supabase sign-in can be enabled with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` Dart defines and matching backend Auth settings.
 
 ## Checks
 
@@ -23,6 +21,7 @@ For Android emulator access to a backend running on the host, use `http://10.0.2
 dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test --no-test-assets
+flutter build web
 ```
 
-The milestone's Web build can be produced with `flutter build web`. Native builds require their respective platform toolchains.
+Android, Windows, iOS, macOS, and Linux projects are included. Native builds require their target toolchains; see [platform status](../../docs/CROSS_PLATFORM.md).

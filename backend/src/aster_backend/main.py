@@ -1,0 +1,101 @@
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from aster_backend.agent import AgentModel, build_agent_model
+from aster_backend.api import router
+from aster_backend.config import Settings, get_settings
+from aster_backend.db import Base, create_database_engine
+from aster_backend.logging_config import configure_logging
+from aster_backend.models import TaskRecord
+from aster_backend.orchestrator import append_event
+from aster_backend.tools import build_tool_registry
+
+logger = logging.getLogger(__name__)
+
+
+class UnavailableAgentModel:
+    mode = "unavailable"
+
+    def next_turn(self, command, tools, observations):
+        raise RuntimeError("Gemini is selected but GEMINI_API_KEY is not configured")
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    database_engine=None,
+    agent_model: AgentModel | None = None,
+) -> FastAPI:
+    configure_logging()
+    settings = settings or get_settings()
+    engine = database_engine or create_database_engine(settings.database_url)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        model = agent_model or build_agent_model(settings)
+    except RuntimeError:
+        model = UnavailableAgentModel()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        Base.metadata.create_all(engine)
+        with session_factory() as session:
+            interrupted = session.scalars(
+                select(TaskRecord).where(
+                    TaskRecord.status.in_(["created", "planning", "executing", "verifying"])
+                )
+            ).all()
+            for task in interrupted:
+                task.status = "failed"
+                task.error_code = "execution_interrupted_unknown"
+                append_event(
+                    session,
+                    task,
+                    "task.failed",
+                    {
+                        "code": task.error_code,
+                        "message": "Backend restarted mid-task; no automatic retry was attempted.",
+                    },
+                )
+        yield
+        engine.dispose()
+
+    app = FastAPI(
+        title="Aster Agent API",
+        description="Versioned API for approval-first agent planning and execution.",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.session_factory = session_factory
+    app.state.agent_model = model
+    app.state.tool_registry = build_tool_registry()
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    )
+
+    @app.middleware("http")
+    async def request_logging(request: Request, call_next):
+        started = time.monotonic()
+        response = await call_next(request)
+        logger.info(
+            "http request",
+            extra={"event_type": f"{request.method} {request.url.path} {response.status_code}"},
+        )
+        response.headers["X-Process-Time-Ms"] = str(round((time.monotonic() - started) * 1000))
+        return response
+
+    app.include_router(router)
+    return app
+
+
+app = create_app()

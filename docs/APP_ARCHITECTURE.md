@@ -17,8 +17,8 @@ flowchart LR
   TOOLS --> APPROVAL[Backend approval policy]
   APPROVAL -->|approval required| C
   C -->|decision for exact action| API
-  API --> CAL[Google Calendar integration]
-  CAL --> VERIFY[Verify event with Calendar API]
+  API --> CAL[Registered Calendar adapter]
+  CAL --> VERIFY[Verify adapter result]
   VERIFY --> TASK
   TASK -->|ordered task events / snapshot| C
 ```
@@ -33,24 +33,25 @@ The Flutter client is initialized at `apps/universal_client/` with the official 
 - `features/assistant`, `tasks`, `approvals`, `integrations`, `activity`: presentation and application state for the MVP.
 - `platform/`: interfaces and platform adapters for storage, voice, notifications, and later Bluetooth.
 
-The current shell includes assistant, tasks, approvals, integrations, activity, settings, adaptive navigation, light/dark themes, typed task/event models, and one Dio API boundary. Calendar and command samples remain local demo content; they are not connected to FastAPI or Google Calendar.
+The current Flutter shell connects command entry, task history, approvals, cancellation, activity events, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; a development token can be supplied for local work. Structured execution components display the backend-reported simulated state. No Google Calendar, email, reminder, or device action is a real integration yet.
 
 Add domain/data separation where it clarifies real workflows; avoid empty layers and speculative modules.
 
 ## Backend structure
 
-Keep one deployable FastAPI service with clear internal modules: API/auth, task lifecycle, orchestration, tool registry, approval policy, Google Calendar integration, persistence, real-time events, and audit history. Use Supabase Auth for identity and PostgreSQL for durable user/task state. The Flutter client must not call LLM providers or third-party action APIs directly.
+Keep one deployable FastAPI service with clear internal modules: API/auth, task lifecycle, orchestration, tool registry, approval policy, provider adapter, persistence, real-time events, and audit history. The backend uses SQLAlchemy with local SQLite by default and can use PostgreSQL through `DATABASE_URL`; Supabase Auth JWT verification is optional configuration. The Flutter client must not call LLM providers or third-party action APIs directly. Development can use a deterministic mock planner; live planning uses Gemini function calling when configured.
 
 ## First vertical slice: Google Calendar
 
 1. The user submits a natural-language event request.
-2. FastAPI creates a durable task, plans the Calendar operation, validates typed tool arguments, and stores the exact proposed action.
-3. The backend requests approval for the exact event details; the client renders the request and consequence clearly.
-4. On approval, the backend rechecks user identity, action parameters, expiry, and idempotency before calling Google Calendar.
-5. The backend fetches the created event to verify it, persists the result, and publishes ordered task events.
-6. All signed-in clients can resynchronize to the authoritative task snapshot.
+2. FastAPI creates a durable task; the configured planner may select the typed Calendar availability tool.
+3. The backend records the simulated availability result and only accepts an event proposal that matches one of those persisted slots.
+4. The backend stores the exact event action and requests approval; the client renders its parameters and simulated status.
+5. On approval, the backend rechecks identity, action hash, expiry, permissions, and idempotency before invoking the registered adapter.
+6. The adapter result is verified, persisted, and published as ordered task events. The current adapter is simulated and writes nothing to Google Calendar.
+7. All signed-in clients can resynchronize to the authoritative task snapshot.
 
-Mock adapters are permitted for automated tests and UI development, but must be visibly labeled. A mock result never counts as a verified Calendar action.
+Mock adapters are permitted for automated tests and UI development, but must be visibly labeled. A mock adapter result may be internally checked for consistency, but it never counts as a verified external Calendar action.
 
 ## Structured responses and task state
 

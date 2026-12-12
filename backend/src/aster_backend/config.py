@@ -1,0 +1,49 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: Literal["development", "test", "production"] = "development"
+    database_url: str = "sqlite:///./data/aster.db"
+    llm_provider: Literal["gemini", "mock"] = "mock"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.8-flash"
+    supabase_url: str | None = None
+    supabase_anon_key: str | None = None
+    dev_auth_token: str | None = None
+    dev_user_id: str = "local-user"
+    cors_origins: list[str] = ["http://localhost:5217", "http://127.0.0.1:5217"]
+    max_agent_turns: int = 4
+    max_command_length: int = 4000
+    approval_ttl_minutes: int = 15
+    database_echo: bool = False
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_origins(cls, value: str | list[str]) -> str | list[str]:
+        if isinstance(value, str):
+            return [origin.strip() for origin in value.split(",") if origin.strip()]
+        return value
+
+    @field_validator("dev_user_id")
+    @classmethod
+    def validate_dev_user(cls, value: str) -> str:
+        if not value or len(value) > 128:
+            raise ValueError("DEV_USER_ID must be between 1 and 128 characters")
+        return value
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    if settings.database_url.startswith("sqlite:"):
+        path_part = settings.database_url.split("///", maxsplit=1)[-1]
+        if path_part != ":memory:":
+            Path(path_part).parent.mkdir(parents=True, exist_ok=True)
+    return settings

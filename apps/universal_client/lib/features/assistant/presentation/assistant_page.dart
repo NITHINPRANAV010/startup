@@ -1,37 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/task_models.dart';
+import '../../../core/network/agent_workspace.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/surface_card.dart';
 import 'agent_blocks.dart';
-
-const _sampleSteps = [
-  TaskStep(
-    title: 'Understand your request',
-    detail: 'Identify the people, time, and event details.',
-  ),
-  TaskStep(
-    title: 'Choose a tool',
-    detail: 'Prepare a Google Calendar event draft.',
-  ),
-  TaskStep(
-    title: 'Ask for approval',
-    detail: 'Show the exact event before taking action.',
-  ),
-  TaskStep(
-    title: 'Create and verify',
-    detail: 'Only after connection and backend approval.',
-  ),
-];
-
-const _sampleEvent = CalendarEventPreview(
-  title: 'Project kickoff',
-  dateLabel: 'Thursday, 18 December',
-  timeLabel: '10:00–10:45 AM · Asia/Kolkata',
-  attendees: ['You', 'Aarav'],
-  location: 'Google Meet',
-);
 
 class AssistantPage extends ConsumerStatefulWidget {
   const AssistantPage({super.key});
@@ -42,7 +17,6 @@ class AssistantPage extends ConsumerStatefulWidget {
 
 class _AssistantPageState extends ConsumerState<AssistantPage> {
   final _controller = TextEditingController();
-  String? _submittedCommand;
 
   @override
   void dispose() {
@@ -51,42 +25,63 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
   }
 
   void _sendCommand() {
-    final text = _controller.text.trim();
-    if (text.isEmpty) return;
-    setState(() => _submittedCommand = text);
+    final command = _controller.text.trim();
+    if (command.isEmpty) return;
     _controller.clear();
-    showDemoNotice(
-      context,
-      'Demo only — this command was not sent to a backend.',
-    );
+    ref.read(agentWorkspaceProvider.notifier).submitCommand(command);
   }
 
   @override
   Widget build(BuildContext context) {
+    final asyncWorkspace = ref.watch(agentWorkspaceProvider);
+    final workspace = asyncWorkspace.asData?.value;
+    final task = workspace?.currentTask;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 1100;
+        final wide = constraints.maxWidth >= 1100 && task != null;
         final content = _AssistantContent(
           controller: _controller,
-          submittedCommand: _submittedCommand,
+          workspace: workspace,
+          task: task,
           onSend: _sendCommand,
-          onDecision: (approved) => showDemoNotice(
-            context,
-            approved
-                ? 'Demo approval recorded locally — no event was created.'
-                : 'Demo request declined locally — no event was created.',
-          ),
+          onRefresh: () => ref.read(agentWorkspaceProvider.notifier).refresh(),
+          onApprove: task?.approval == null
+              ? null
+              : () => ref
+                    .read(agentWorkspaceProvider.notifier)
+                    .decide(
+                      ApprovalInboxItem(
+                        id: task!.approval!.id,
+                        taskId: task.id,
+                        action: task.approval!.action,
+                        parameters: task.approval!.parameters,
+                        expiresAt: task.approval!.expiresAt,
+                        status: task.approval!.status,
+                      ),
+                      approve: true,
+                    ),
+          onReject: task?.approval == null
+              ? null
+              : () => ref
+                    .read(agentWorkspaceProvider.notifier)
+                    .decide(
+                      ApprovalInboxItem(
+                        id: task!.approval!.id,
+                        taskId: task.id,
+                        action: task.approval!.action,
+                        parameters: task.approval!.parameters,
+                        expiresAt: task.approval!.expiresAt,
+                        status: task.approval!.status,
+                      ),
+                      approve: false,
+                    ),
         );
-
         if (!wide) return content;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: content),
-            SizedBox(
-              width: 300,
-              child: _ExecutionContextPanel(event: _sampleEvent),
-            ),
+            SizedBox(width: 300, child: _ExecutionContextPanel(task: task)),
           ],
         );
       },
@@ -97,19 +92,31 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
 class _AssistantContent extends StatelessWidget {
   const _AssistantContent({
     required this.controller,
+    required this.workspace,
+    required this.task,
     required this.onSend,
-    required this.onDecision,
-    this.submittedCommand,
+    required this.onRefresh,
+    required this.onApprove,
+    required this.onReject,
   });
 
   final TextEditingController controller;
+  final AgentWorkspaceState? workspace;
+  final TaskSnapshot? task;
   final VoidCallback onSend;
-  final ValueChanged<bool> onDecision;
-  final String? submittedCommand;
+  final VoidCallback onRefresh;
+  final VoidCallback? onApprove;
+  final VoidCallback? onReject;
 
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
+    final theme = Theme.of(context);
+    final enabled =
+        workspace?.backendOnline == true &&
+        workspace?.authReady == true &&
+        workspace?.aiMode != 'unavailable' &&
+        workspace?.submitting != true;
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
         width < 600 ? 18 : 40,
@@ -127,7 +134,7 @@ class _AssistantContent extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 'Make room for\nwhat matters.',
-                style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                style: theme.textTheme.displaySmall?.copyWith(
                   fontWeight: FontWeight.w600,
                   letterSpacing: -2.2,
                   height: 1.03,
@@ -135,35 +142,60 @@ class _AssistantContent extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                'Give Aster a goal. It will map the steps, keep you in control, and show what happened.',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                'Give Aster a goal. It will plan the steps, request approval, and report what the backend actually did.',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                   height: 1.55,
                 ),
               ),
-              const SizedBox(height: 24),
-              _CommandComposer(controller: controller, onSend: onSend),
+              const SizedBox(height: 16),
+              _ConnectionStatus(workspace: workspace, onRefresh: onRefresh),
+              const SizedBox(height: 16),
+              _CommandComposer(
+                controller: controller,
+                onSend: onSend,
+                enabled: enabled,
+                submitting: workspace?.submitting == true,
+              ),
+              if (!enabled) ...[
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        workspace?.message ??
+                            'Connect to the backend to plan a task.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => context.go('/settings'),
+                      child: const Text('Open settings'),
+                    ),
+                  ],
+                ),
+              ],
+              if (workspace?.message != null && enabled) ...[
+                const SizedBox(height: 9),
+                _InlineMessage(message: workspace!.message!),
+              ],
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   _SuggestionChip(
-                    label: 'Schedule a project kickoff',
+                    label: 'Find a free time tomorrow evening',
                     icon: Icons.calendar_month_outlined,
-                    onTap: () => controller.text = 'Schedule a project kickoff with Aarav next Thursday at 10 AM',
+                    onTap: () => controller.text = 'Check my calendar, find a free time tomorrow evening and schedule a meeting.',
                   ),
                   _SuggestionChip(
-                    label: 'Summarize my day',
-                    icon: Icons.auto_graph_outlined,
-                    onTap: () =>
-                        controller.text = 'Give me a clear summary of my day',
-                  ),
-                  _SuggestionChip(
-                    label: 'Draft a follow-up',
+                    label: 'Draft a follow-up email',
                     icon: Icons.edit_note_rounded,
                     onTap: () => controller.text =
-                        'Draft a follow-up email after the kickoff',
+                        'Draft a follow-up email to the kickoff attendees.',
                   ),
                 ],
               ),
@@ -172,45 +204,36 @@ class _AssistantContent extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      'A task, from idea to outcome',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      task == null ? 'Your task workspace' : 'Task workflow',
+                      style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                         letterSpacing: -.3,
                       ),
                     ),
                   ),
-                  const DemoBadge(label: 'SAMPLE WORKFLOW'),
+                  if (task?.simulated == true)
+                    const DemoBadge(label: 'SIMULATED BACKEND'),
                 ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
-                'A preview of how Aster will plan and request permission before acting.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                task == null
+                    ? 'Plans and task history appear here after you submit a command.'
+                    : 'Task state and progress are loaded from the authoritative backend.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 16),
-              if (submittedCommand != null) ...[
-                _SubmittedCommand(text: submittedCommand!),
-                const SizedBox(height: 12),
-                const RecoveryStateCard(
-                  message: 'This prototype has no backend connection yet. Your command is shown only in this browser session.',
+              const SizedBox(height: 14),
+              if (task == null)
+                const _EmptyTaskState()
+              else
+                _TaskWorkflow(
+                  task: task!,
+                  approvalBusy: workspace?.refreshing == true,
+                  onApprove: onApprove,
+                  onReject: onReject,
                 ),
-                const SizedBox(height: 12),
-              ],
-              const TaskPlanCard(steps: _sampleSteps),
-              const SizedBox(height: 10),
-              const ToolUsageChip(toolName: 'Google Calendar · create_event'),
-              const SizedBox(height: 10),
-              const CalendarEventPreviewCard(event: _sampleEvent),
-              const SizedBox(height: 10),
-              const ExecutionProgressCard(activeStep: 2),
-              const SizedBox(height: 10),
-              ApprovalRequestCard(onDecision: onDecision),
-              const SizedBox(height: 10),
-              const ExecutionResultCard(
-                message: 'Once the backend and Google Calendar are connected, Aster can verify the created event and report its final details here.',
-              ),
             ],
           ),
         ),
@@ -219,11 +242,68 @@ class _AssistantContent extends StatelessWidget {
   }
 }
 
+class _ConnectionStatus extends StatelessWidget {
+  const _ConnectionStatus({required this.workspace, required this.onRefresh});
+  final AgentWorkspaceState? workspace;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final online = workspace?.backendOnline == true;
+    final authenticated = workspace?.authReady == true;
+    final modelAvailable = workspace?.aiMode != 'unavailable';
+    final color = online && authenticated && modelAvailable
+        ? AppTokens.forest
+        : AppTokens.amber;
+    final text = workspace == null
+        ? 'Connecting to Aster backend…'
+        : !online
+        ? 'Backend offline'
+        : !authenticated
+        ? 'Backend online · sign in required'
+        : !modelAvailable
+        ? 'Backend online · Gemini API key is missing'
+        : 'Backend connected · ${workspace!.aiMode == 'mock' ? 'Demo AI' : 'Gemini AI'}';
+    return Row(
+      children: [
+        Icon(
+          online && authenticated
+              ? Icons.cloud_done_outlined
+              : Icons.cloud_off_outlined,
+          size: 17,
+          color: color,
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: color),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Refresh backend status',
+          visualDensity: VisualDensity.compact,
+          onPressed: onRefresh,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+        ),
+      ],
+    );
+  }
+}
+
 class _CommandComposer extends StatelessWidget {
-  const _CommandComposer({required this.controller, required this.onSend});
+  const _CommandComposer({
+    required this.controller,
+    required this.onSend,
+    required this.enabled,
+    required this.submitting,
+  });
 
   final TextEditingController controller;
   final VoidCallback onSend;
+  final bool enabled;
+  final bool submitting;
 
   @override
   Widget build(BuildContext context) {
@@ -247,12 +327,15 @@ class _CommandComposer extends StatelessWidget {
         children: [
           TextField(
             controller: controller,
+            enabled: enabled,
             minLines: 2,
             maxLines: 5,
             textCapitalization: TextCapitalization.sentences,
-            onSubmitted: (_) => onSend(),
-            decoration: const InputDecoration.collapsed(
-              hintText: 'What would you like to get done?',
+            onSubmitted: (_) => enabled ? onSend() : null,
+            decoration: InputDecoration.collapsed(
+              hintText: enabled
+                  ? 'What would you like to get done?'
+                  : 'Connect and sign in to plan a task',
             ),
           ),
           const SizedBox(height: 10),
@@ -261,16 +344,15 @@ class _CommandComposer extends StatelessWidget {
               Tooltip(
                 message: 'Voice capture is not connected yet',
                 child: IconButton(
-                  onPressed: () => showDemoNotice(
-                    context,
-                    'Voice input is not connected in this prototype.',
-                  ),
+                  onPressed: null,
                   icon: const Icon(Icons.mic_none_rounded, size: 19),
                 ),
               ),
-              Flexible(
+              Expanded(
                 child: Text(
-                  'Text or voice, your choice',
+                  submitting
+                      ? 'Planning securely on the backend…'
+                      : 'Your command is sent to the Aster backend',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
@@ -280,9 +362,14 @@ class _CommandComposer extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               FilledButton.icon(
-                onPressed: onSend,
-                icon: const Icon(Icons.arrow_upward_rounded, size: 17),
-                label: const Text('Plan task'),
+                onPressed: enabled ? onSend : null,
+                icon: Icon(
+                  submitting
+                      ? Icons.hourglass_top_rounded
+                      : Icons.arrow_upward_rounded,
+                  size: 17,
+                ),
+                label: Text(submitting ? 'Planning…' : 'Plan task'),
               ),
             ],
           ),
@@ -290,6 +377,273 @@ class _CommandComposer extends StatelessWidget {
       ),
     );
   }
+}
+
+class _TaskWorkflow extends ConsumerWidget {
+  const _TaskWorkflow({
+    required this.task,
+    required this.approvalBusy,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  final TaskSnapshot task;
+  final bool approvalBusy;
+  final VoidCallback? onApprove;
+  final VoidCallback? onReject;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final event = task.approval == null
+        ? null
+        : CalendarEventPreview.fromAction(task.approval!.parameters);
+    return Column(
+      children: [
+        SurfaceCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      task.command,
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  StatusPill(
+                    label: _statusLabel(task.status),
+                    color: _statusColor(task.status),
+                  ),
+                ],
+              ),
+              if (task.summary != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  task.summary!,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (task.steps.isNotEmpty)
+                TaskPlanCard(steps: task.steps, simulated: task.simulated),
+              if (task.selectedTools.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                ToolUsageChip(
+                  toolName: task.selectedTools.join(' → '),
+                  simulated: task.simulated,
+                ),
+              ],
+              if ({
+                TaskStatus.created,
+                TaskStatus.planning,
+                TaskStatus.waitingForInput,
+                TaskStatus.waitingForApproval,
+                TaskStatus.executing,
+                TaskStatus.verifying,
+              }.contains(task.status)) ...[
+                const SizedBox(height: 10),
+                ExecutionProgressCard(
+                  status: task.status,
+                  simulated: task.simulated,
+                ),
+              ],
+              if (event != null) ...[
+                const SizedBox(height: 10),
+                CalendarEventPreviewCard(
+                  event: event,
+                  simulated: task.simulated,
+                ),
+              ],
+              if (task.status == TaskStatus.waitingForApproval &&
+                  task.approval != null) ...[
+                const SizedBox(height: 10),
+                ApprovalRequestCard(
+                  action: task.approval!.action,
+                  parameters: task.approval!.parameters,
+                  contextLabel: 'This task is awaiting your review.',
+                  expiresAt: task.approval!.expiresAt,
+                  simulated: task.simulated,
+                  busy: approvalBusy,
+                  onDecision: (approve) =>
+                      approve ? onApprove?.call() : onReject?.call(),
+                ),
+              ],
+              if (task.result != null) ...[
+                const SizedBox(height: 10),
+                ExecutionResultCard(
+                  message: _resultMessage(task.result!),
+                  verified: task.result!['verified'] == true,
+                  simulated: task.simulated,
+                ),
+              ],
+              if (task.errorCode != null) ...[
+                const SizedBox(height: 10),
+                RecoveryStateCard(
+                  message:
+                      'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
+                ),
+              ],
+              if (!{
+                'completed',
+                'failed',
+                'cancelled',
+                'rejected',
+              }.contains(_statusName(task.status))) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => ref
+                        .read(agentWorkspaceProvider.notifier)
+                        .cancel(task.id),
+                    icon: const Icon(Icons.cancel_outlined, size: 17),
+                    label: const Text('Cancel task'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _resultMessage(Map<String, Object?> result) {
+  final output = result['output'];
+  final note = output is Map ? output['note'] as String? : null;
+  return result['message'] as String? ?? note ?? 'Task result received.';
+}
+
+class _ExecutionContextPanel extends StatelessWidget {
+  const _ExecutionContextPanel({required this.task});
+  final TaskSnapshot task;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final event = task.approval == null
+        ? null
+        : CalendarEventPreview.fromAction(task.approval!.parameters);
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(left: BorderSide(color: theme.dividerColor)),
+      ),
+      padding: const EdgeInsets.fromLTRB(18, 24, 18, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'TASK CONTEXT',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  letterSpacing: 1,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 9,
+                ),
+              ),
+              const Spacer(),
+              if (task.simulated) const DemoBadge(label: 'SIMULATED'),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Text(
+            _statusLabel(task.status),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            task.command,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          if (event != null) ...[
+            const SizedBox(height: 20),
+            const Divider(),
+            const SizedBox(height: 13),
+            Text(
+              'PROPOSED ACTION',
+              style: theme.textTheme.labelSmall?.copyWith(
+                letterSpacing: .8,
+                fontWeight: FontWeight.w700,
+                fontSize: 9,
+              ),
+            ),
+            const SizedBox(height: 11),
+            Text(event.title, style: theme.textTheme.labelLarge),
+            const SizedBox(height: 7),
+            Text(
+              '${event.dateLabel}\n${event.timeLabel}',
+              style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
+            ),
+          ],
+          const Spacer(),
+          Text(
+            task.simulated
+                ? 'This backend task uses simulated integrations; no external service was changed.'
+                : 'The backend owns approval and execution. This panel displays its task state.',
+            style: theme.textTheme.labelSmall?.copyWith(height: 1.45),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ConnectionMessage extends StatelessWidget {
+  const _ConnectionMessage({required this.message});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => SurfaceCard(
+    child: Row(
+      children: [
+        const Icon(Icons.info_outline_rounded, color: AppTokens.amber),
+        const SizedBox(width: 10),
+        Expanded(child: Text(message)),
+      ],
+    ),
+  );
+}
+
+class _EmptyTaskState extends StatelessWidget {
+  const _EmptyTaskState();
+
+  @override
+  Widget build(BuildContext context) => const SurfaceCard(
+    child: Row(
+      children: [
+        Icon(Icons.route_outlined),
+        SizedBox(width: 11),
+        Expanded(
+          child: Text(
+            'Your submitted task plan and backend events will appear here.',
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _InlineMessage extends StatelessWidget {
+  const _InlineMessage({required this.message});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => _ConnectionMessage(message: message);
 }
 
 class _SuggestionChip extends StatelessWidget {
@@ -314,160 +668,31 @@ class _SuggestionChip extends StatelessWidget {
   );
 }
 
-class _SubmittedCommand extends StatelessWidget {
-  const _SubmittedCommand({required this.text});
-  final String text;
+String _statusName(TaskStatus status) => status.name.replaceAllMapped(
+  RegExp(r'[A-Z]'),
+  (match) => '_${match.group(0)!.toLowerCase()}',
+);
 
-  @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerRight,
-    child: Container(
-      constraints: const BoxConstraints(maxWidth: 600),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      decoration: BoxDecoration(
-        color: AppTokens.forest.withValues(alpha: .1),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Flexible(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(height: 1.45),
-            ),
-          ),
-          const SizedBox(width: 10),
-          const DemoBadge(label: 'LOCAL DEMO'),
-        ],
-      ),
-    ),
-  );
-}
+String _statusLabel(TaskStatus status) => switch (status) {
+  TaskStatus.created => 'Created',
+  TaskStatus.planning => 'Planning',
+  TaskStatus.waitingForInput => 'Needs details',
+  TaskStatus.waitingForApproval => 'Waiting for approval',
+  TaskStatus.executing => 'Executing',
+  TaskStatus.verifying => 'Verifying',
+  TaskStatus.completed => 'Completed',
+  TaskStatus.failed => 'Failed safely',
+  TaskStatus.cancelled => 'Cancelled',
+  TaskStatus.rejected => 'Rejected',
+  TaskStatus.unknown => 'Unknown state',
+};
 
-class _ExecutionContextPanel extends StatelessWidget {
-  const _ExecutionContextPanel({required this.event});
-  final CalendarEventPreview event;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(left: BorderSide(color: theme.dividerColor)),
-      ),
-      padding: const EdgeInsets.fromLTRB(18, 24, 18, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(
-                'TASK CONTEXT',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  letterSpacing: 1,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 9,
-                ),
-              ),
-              const Spacer(),
-              const DemoBadge(label: 'PREVIEW'),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text(
-            'Project kickoff',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            'Create a calendar event',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 20),
-          const StatusPill(label: 'Awaiting approval', color: AppTokens.amber),
-          const SizedBox(height: 18),
-          const Divider(),
-          const SizedBox(height: 13),
-          Text(
-            'PROPOSED ACTION',
-            style: theme.textTheme.labelSmall?.copyWith(
-              letterSpacing: .8,
-              fontWeight: FontWeight.w700,
-              fontSize: 9,
-            ),
-          ),
-          const SizedBox(height: 11),
-          Text(
-            event.title,
-            style: theme.textTheme.labelLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '${event.dateLabel}\n${event.timeLabel}',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 19),
-          const Divider(),
-          const SizedBox(height: 14),
-          const _ContextRow(
-            icon: Icons.check_circle_outline,
-            label: 'Request understood',
-          ),
-          const _ContextRow(
-            icon: Icons.check_circle_outline,
-            label: 'Tool selected',
-          ),
-          const _ContextRow(
-            icon: Icons.radio_button_checked,
-            label: 'Approval required',
-          ),
-          const _ContextRow(
-            icon: Icons.circle_outlined,
-            label: 'Create and verify',
-          ),
-          const Spacer(),
-          Text(
-            'Nothing runs on this screen. The backend will own approval and execution.',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              height: 1.45,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ContextRow extends StatelessWidget {
-  const _ContextRow({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 11),
-    child: Row(
-      children: [
-        Icon(icon, size: 16, color: AppTokens.forest),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Text(label, style: Theme.of(context).textTheme.labelSmall),
-        ),
-      ],
-    ),
-  );
-}
+Color _statusColor(TaskStatus status) => switch (status) {
+  TaskStatus.waitingForApproval ||
+  TaskStatus.waitingForInput => AppTokens.amber,
+  TaskStatus.failed ||
+  TaskStatus.cancelled ||
+  TaskStatus.rejected => AppTokens.red,
+  TaskStatus.completed => AppTokens.forest,
+  _ => AppTokens.forest,
+};

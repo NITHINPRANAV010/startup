@@ -1,0 +1,273 @@
+import asyncio
+import base64
+from datetime import UTC
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from aster_backend.auth import Actor, require_actor
+from aster_backend.db import get_session
+from aster_backend.events import broker, event_to_json, next_event
+from aster_backend.models import ApprovalRecord, TaskEventRecord, TaskRecord, utc_now
+from aster_backend.orchestrator import append_event, decide_approval, start_task, task_snapshot
+from aster_backend.schemas import (
+    ApprovalDecisionRequest,
+    CommandRequest,
+    EventTicketRequest,
+    EventTicketResponse,
+    TaskList,
+    TaskSnapshot,
+)
+
+router = APIRouter()
+v1 = APIRouter(prefix="/api/v1")
+
+
+def _get_task(session: Session, task_id: str, user_id: str) -> TaskRecord:
+    task = session.scalar(
+        select(TaskRecord).where(TaskRecord.id == task_id, TaskRecord.user_id == user_id)
+    )
+    if task is None:
+        raise HTTPException(404, detail={"code": "task_not_found"})
+    return task
+
+
+@router.get("/health")
+def health(request: Request):
+    model = request.app.state.agent_model
+    return {
+        "status": "ok",
+        "llm_provider": request.app.state.settings.llm_provider,
+        "ai_mode": getattr(model, "mode", "unavailable"),
+        "auth_mode": "development"
+        if request.app.state.settings.app_env == "development"
+        else "supabase",
+    }
+
+
+@v1.post("/agent/commands", response_model=TaskSnapshot)
+def submit_command(
+    body: CommandRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    return start_task(
+        session,
+        actor,
+        body,
+        request.app.state.agent_model,
+        request.app.state.tool_registry,
+        request.app.state.settings,
+    )
+
+
+@v1.get("/tasks", response_model=TaskList)
+def list_tasks(
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+    limit: int = Query(default=30, ge=1, le=100),
+    cursor: str | None = None,
+):
+    statement = select(TaskRecord).where(TaskRecord.user_id == actor.user_id)
+    if cursor:
+        try:
+            raw = base64.urlsafe_b64decode(cursor.encode() + b"=" * (-len(cursor) % 4)).decode()
+            created_at, task_id = raw.split("|", maxsplit=1)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(422, detail={"code": "invalid_cursor"}) from exc
+        statement = statement.where(
+            (TaskRecord.created_at < created_at)
+            | ((TaskRecord.created_at == created_at) & (TaskRecord.id < task_id))
+        )
+    rows = session.scalars(
+        statement.order_by(TaskRecord.created_at.desc(), TaskRecord.id.desc()).limit(limit + 1)
+    ).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = None
+    if has_more and rows:
+        marker = f"{rows[-1].created_at.isoformat()}|{rows[-1].id}".encode()
+        next_cursor = base64.urlsafe_b64encode(marker).decode().rstrip("=")
+    return TaskList(items=[task_snapshot(session, task) for task in rows], next_cursor=next_cursor)
+
+
+@v1.get("/tasks/{task_id}", response_model=TaskSnapshot)
+def get_task(
+    task_id: str, actor: Actor = Depends(require_actor), session: Session = Depends(get_session)
+):
+    return task_snapshot(session, _get_task(session, task_id, actor.user_id))
+
+
+@v1.post("/tasks/{task_id}/cancel", response_model=TaskSnapshot)
+def cancel_task(
+    task_id: str, actor: Actor = Depends(require_actor), session: Session = Depends(get_session)
+):
+    task = _get_task(session, task_id, actor.user_id)
+    if task.status in {"completed", "failed", "cancelled", "rejected"}:
+        return task_snapshot(session, task)
+    if task.status in {"executing", "verifying"}:
+        task.cancellation_requested = True
+        session.commit()
+        raise HTTPException(409, detail={"code": "cancellation_too_late"})
+    approvals = session.scalars(
+        select(ApprovalRecord).where(
+            ApprovalRecord.task_id == task.id,
+            ApprovalRecord.user_id == actor.user_id,
+            ApprovalRecord.status == "pending",
+        )
+    ).all()
+    for approval in approvals:
+        approval.status = "cancelled"
+    task.status = "cancelled"
+    task.error_code = None
+    append_event(session, task, "task.cancelled", {"status": "cancelled"})
+    return task_snapshot(session, task)
+
+
+@v1.get("/approvals")
+def list_approvals(actor: Actor = Depends(require_actor), session: Session = Depends(get_session)):
+    rows = session.scalars(
+        select(ApprovalRecord)
+        .where(ApprovalRecord.user_id == actor.user_id, ApprovalRecord.status == "pending")
+        .order_by(ApprovalRecord.created_at.desc())
+    ).all()
+    items = []
+    for approval in rows:
+        if approval.expires_at.replace(tzinfo=UTC) <= utc_now():
+            approval.status = "expired"
+            task = _get_task(session, approval.task_id, actor.user_id)
+            task.status = "failed"
+            task.error_code = "approval_expired"
+            append_event(session, task, "approval.expired", {"approval_id": approval.id})
+            append_event(session, task, "task.failed", {"code": "approval_expired"})
+            continue
+        items.append(
+            {
+                "approval_id": approval.id,
+                "task_id": approval.task_id,
+                "action": approval.action_name,
+                "parameters": approval.parameters,
+                "expires_at": approval.expires_at,
+                "status": approval.status,
+            }
+        )
+    return {"items": items}
+
+
+@v1.post("/approvals/{approval_id}/decision", response_model=TaskSnapshot)
+def approval_decision(
+    approval_id: str,
+    body: ApprovalDecisionRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    return decide_approval(
+        session,
+        actor,
+        approval_id,
+        body.decision,
+        body.idempotency_key,
+        request.app.state.tool_registry,
+    )
+
+
+@v1.post("/events/ticket", response_model=EventTicketResponse)
+def event_ticket(
+    body: EventTicketRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    _get_task(session, body.task_id, actor.user_id)
+    return EventTicketResponse(
+        ticket=broker.issue_ticket(actor.user_id, body.task_id), expires_in_seconds=60
+    )
+
+
+@v1.get("/events")
+def list_events(
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    events = session.scalars(
+        select(TaskEventRecord)
+        .where(TaskEventRecord.user_id == actor.user_id)
+        .order_by(TaskEventRecord.occurred_at.desc(), TaskEventRecord.sequence.desc())
+        .limit(limit)
+    ).all()
+    return {"items": [event_to_json(event) for event in events]}
+
+
+@router.websocket("/api/v1/tasks/{task_id}/events")
+async def task_events(websocket: WebSocket, task_id: str, after_sequence: int = 0):
+    origin = websocket.headers.get("origin")
+    allowed = websocket.app.state.settings.cors_origins
+    if origin and origin not in allowed:
+        await websocket.close(code=1008, reason="origin not allowed")
+        return
+    await websocket.accept()
+    try:
+        auth_message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+    except (TimeoutError, WebSocketDisconnect):
+        await websocket.close(code=1008, reason="event ticket required")
+        return
+    ticket = auth_message.get("ticket") if isinstance(auth_message, dict) else None
+    if not isinstance(ticket, str):
+        await websocket.close(code=1008, reason="event ticket required")
+        return
+    session_factory = websocket.app.state.session_factory
+    user_id = broker.consume_ticket_for_task(ticket, task_id)
+    if user_id is None:
+        await websocket.close(code=1008, reason="invalid event ticket")
+        return
+    subscriber = broker.subscribe(task_id)
+    with session_factory() as session:
+        task = session.scalar(
+            select(TaskRecord).where(TaskRecord.id == task_id, TaskRecord.user_id == user_id)
+        )
+        if task is None:
+            broker.unsubscribe(task_id, subscriber)
+            await websocket.close(code=1008, reason="invalid event ticket")
+            return
+        backlog = session.scalars(
+            select(TaskEventRecord)
+            .where(
+                TaskEventRecord.task_id == task_id,
+                TaskEventRecord.user_id == user_id,
+                TaskEventRecord.sequence > after_sequence,
+            )
+            .order_by(TaskEventRecord.sequence)
+        ).all()
+    last_sequence = after_sequence
+    try:
+        for event in backlog:
+            if event.sequence > last_sequence:
+                await websocket.send_json(event_to_json(event))
+                last_sequence = event.sequence
+        while True:
+            event = await next_event(subscriber)
+            if event is None:
+                await websocket.send_json({"type": "heartbeat"})
+                continue
+            if event.user_id == user_id and event.sequence > last_sequence:
+                await websocket.send_json(event_to_json(event))
+                last_sequence = event.sequence
+    except WebSocketDisconnect:
+        pass
+    finally:
+        broker.unsubscribe(task_id, subscriber)
+
+
+router.include_router(v1)

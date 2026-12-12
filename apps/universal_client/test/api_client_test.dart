@@ -1,0 +1,137 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:universal_agentic_ai/core/models/task_models.dart';
+import 'package:universal_agentic_ai/core/network/api_client.dart';
+
+void main() {
+  test(
+    'submits a typed command and parses the backend task snapshot',
+    () async {
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              requests.add(options);
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: options,
+                  data: _taskSnapshot(status: 'waiting_for_approval'),
+                ),
+              );
+            },
+          ),
+        );
+      final api = ApiClient(dio: dio);
+
+      final task = await api.submitCommand(
+        const CommandRequest(
+          command: 'Schedule a project meeting tomorrow evening',
+          requestId: 'command-client-001',
+        ),
+      );
+
+      expect(requests.single.path, '/api/v1/agent/commands');
+      expect(requests.single.data, {
+        'command': 'Schedule a project meeting tomorrow evening',
+        'client_request_id': 'command-client-001',
+      });
+      expect(task.id, 'task-1');
+      expect(task.status, TaskStatus.waitingForApproval);
+      expect(task.approval?.parameters['title'], 'Team planning');
+      expect(task.simulated, isTrue);
+    },
+  );
+
+  test('parses approval and event inbox contracts', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final data = options.path.endsWith('/approvals')
+                ? {
+                    'items': [
+                      {
+                        'approval_id': 'approval-1',
+                        'task_id': 'task-1',
+                        'action': 'calendar_create_event',
+                        'parameters': {'title': 'Team planning'},
+                        'expires_at': '2026-12-13T10:00:00Z',
+                        'status': 'pending',
+                      },
+                    ],
+                  }
+                : {
+                    'items': [
+                      {
+                        'event_id': 'event-1',
+                        'task_id': 'task-1',
+                        'sequence': 4,
+                        'occurred_at': '2026-12-12T10:00:00Z',
+                        'type': 'approval.required',
+                        'data': {'simulated': true},
+                      },
+                    ],
+                  };
+            handler.resolve(
+              Response<dynamic>(requestOptions: options, data: data),
+            );
+          },
+        ),
+      );
+    final api = ApiClient(dio: dio);
+
+    final approvals = await api.getApprovals();
+    final events = await api.getEvents();
+
+    expect(approvals.single.id, 'approval-1');
+    expect(approvals.single.parameters['title'], 'Team planning');
+    expect(events.single.type, 'approval.required');
+    expect(events.single.sequence, 4);
+    expect(events.single.data['simulated'], isTrue);
+  });
+
+  test('creates ticket-authenticated websocket URI with sequence cursor', () {
+    final api = ApiClient(
+      dio: Dio(BaseOptions(baseUrl: 'https://api.example.test')),
+    );
+
+    expect(
+      api.eventUri('task-1', 8).toString(),
+      'wss://api.example.test/api/v1/tasks/task-1/events?after_sequence=8',
+    );
+  });
+}
+
+Map<String, Object?> _taskSnapshot({required String status}) => {
+  'task_id': 'task-1',
+  'command': 'Schedule a project meeting tomorrow evening',
+  'status': status,
+  'sequence': 5,
+  'summary': 'Review the proposed event before execution.',
+  'steps': [
+    {
+      'title': 'Calendar availability',
+      'detail': 'Simulated availability check.',
+    },
+  ],
+  'selected_tools': ['calendar_availability', 'calendar_create_event'],
+  'result': null,
+  'error_code': null,
+  'simulated': true,
+  'approval': {
+    'approval_id': 'approval-1',
+    'action': 'calendar_create_event',
+    'parameters': {
+      'title': 'Team planning',
+      'start_at': '2026-12-13T18:00:00+05:30',
+      'end_at': '2026-12-13T18:30:00+05:30',
+      'timezone': 'Asia/Kolkata',
+      'attendees': ['person@example.test'],
+    },
+    'expires_at': '2026-12-12T10:15:00Z',
+    'status': 'pending',
+  },
+  'created_at': '2026-12-12T10:00:00Z',
+  'updated_at': '2026-12-12T10:00:05Z',
+};

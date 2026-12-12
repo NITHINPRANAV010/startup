@@ -5,9 +5,10 @@ import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/surface_card.dart';
 
 class TaskPlanCard extends StatelessWidget {
-  const TaskPlanCard({required this.steps, super.key});
+  const TaskPlanCard({required this.steps, this.simulated = false, super.key});
 
   final List<TaskStep> steps;
+  final bool simulated;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -15,10 +16,12 @@ class TaskPlanCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _BlockHeading(
+        _BlockHeading(
           icon: Icons.route_outlined,
           title: 'Plan',
-          trailing: DemoBadge(label: 'SAMPLE PLAN'),
+          trailing: simulated
+              ? const DemoBadge(label: 'SIMULATED')
+              : const DemoBadge(label: 'BACKEND PLAN'),
         ),
         const SizedBox(height: 13),
         ...List.generate(
@@ -78,9 +81,35 @@ class TaskPlanCard extends StatelessWidget {
 }
 
 class ExecutionProgressCard extends StatelessWidget {
-  const ExecutionProgressCard({required this.activeStep, super.key});
+  const ExecutionProgressCard({
+    required this.status,
+    required this.simulated,
+    super.key,
+  });
 
-  final int activeStep;
+  final TaskStatus status;
+  final bool simulated;
+
+  int get _stage => switch (status) {
+    TaskStatus.created ||
+    TaskStatus.planning ||
+    TaskStatus.waitingForInput => 1,
+    TaskStatus.waitingForApproval => 3,
+    TaskStatus.executing || TaskStatus.verifying => 4,
+    TaskStatus.completed => 4,
+    _ => 1,
+  };
+
+  String get _statusLabel => switch (status) {
+    TaskStatus.created => 'Task created',
+    TaskStatus.planning => 'Planning on the backend',
+    TaskStatus.waitingForInput => 'Waiting for more details',
+    TaskStatus.waitingForApproval => 'Waiting for your approval',
+    TaskStatus.executing => 'Approved action is executing',
+    TaskStatus.verifying => 'Verifying the backend result',
+    TaskStatus.completed => 'Backend task completed',
+    _ => 'Task status updated',
+  };
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -88,10 +117,10 @@ class ExecutionProgressCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _BlockHeading(
+        _BlockHeading(
           icon: Icons.linear_scale_rounded,
           title: 'Execution progress',
-          trailing: DemoBadge(label: 'SIMULATED'),
+          trailing: DemoBadge(label: simulated ? 'SIMULATED' : 'BACKEND STATE'),
         ),
         const SizedBox(height: 16),
         Row(
@@ -102,7 +131,7 @@ class ExecutionProgressCard extends StatelessWidget {
                 height: 4,
                 margin: EdgeInsets.only(right: index == 3 ? 0 : 5),
                 decoration: BoxDecoration(
-                  color: index < activeStep
+                  color: index < _stage
                       ? AppTokens.forest
                       : AppTokens.surfaceSoft,
                   borderRadius: BorderRadius.circular(9),
@@ -122,13 +151,13 @@ class ExecutionProgressCard extends StatelessWidget {
             const SizedBox(width: 7),
             Expanded(
               child: Text(
-                'Waiting for your approval',
+                _statusLabel,
                 style: Theme.of(context).textTheme.labelMedium
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             Text(
-              'Step 3 of 4',
+              'Stage $_stage of 4',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -141,9 +170,14 @@ class ExecutionProgressCard extends StatelessWidget {
 }
 
 class ToolUsageChip extends StatelessWidget {
-  const ToolUsageChip({required this.toolName, super.key});
+  const ToolUsageChip({
+    required this.toolName,
+    this.simulated = true,
+    super.key,
+  });
 
   final String toolName;
+  final bool simulated;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -174,7 +208,9 @@ class ToolUsageChip extends StatelessWidget {
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
               Text(
-                'Selected tool · not connected',
+                simulated
+                    ? 'Registered tool · simulated adapter'
+                    : 'Registered backend tool',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -182,16 +218,21 @@ class ToolUsageChip extends StatelessWidget {
             ],
           ),
         ),
-        const DemoBadge(label: 'PREVIEW'),
+        DemoBadge(label: simulated ? 'SIMULATED' : 'SELECTED'),
       ],
     ),
   );
 }
 
 class CalendarEventPreviewCard extends StatelessWidget {
-  const CalendarEventPreviewCard({required this.event, super.key});
+  const CalendarEventPreviewCard({
+    required this.event,
+    this.simulated = true,
+    super.key,
+  });
 
   final CalendarEventPreview event;
+  final bool simulated;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -199,10 +240,10 @@ class CalendarEventPreviewCard extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _BlockHeading(
+        _BlockHeading(
           icon: Icons.event_available_outlined,
           title: 'Event preview',
-          trailing: DemoBadge(label: 'NOT CREATED'),
+          trailing: DemoBadge(label: simulated ? 'SIMULATED' : 'PROPOSED'),
         ),
         const SizedBox(height: 12),
         Text(
@@ -241,9 +282,24 @@ class CalendarEventPreviewCard extends StatelessWidget {
 }
 
 class ApprovalRequestCard extends StatelessWidget {
-  const ApprovalRequestCard({required this.onDecision, super.key});
+  const ApprovalRequestCard({
+    required this.action,
+    required this.parameters,
+    required this.expiresAt,
+    required this.simulated,
+    required this.onDecision,
+    this.contextLabel,
+    this.busy = false,
+    super.key,
+  });
 
+  final String action;
+  final Map<String, Object?> parameters;
+  final DateTime expiresAt;
+  final bool simulated;
   final ValueChanged<bool> onDecision;
+  final String? contextLabel;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -260,21 +316,49 @@ class ApprovalRequestCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                'Your approval is needed',
-                style: Theme.of(context).textTheme.titleSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    action.replaceAll('_', ' '),
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  if (contextLabel != null)
+                    Text(
+                      contextLabel!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ],
               ),
             ),
-            const DemoBadge(label: 'DEMO ONLY'),
+            DemoBadge(label: simulated ? 'SIMULATED' : 'BACKEND ACTION'),
+            const SizedBox(width: 7),
+            const StatusPill(label: 'Pending', color: AppTokens.amber),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
+        ...parameters.entries.map(
+          (entry) => Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              '${entry.key.replaceAll('_', ' ')}: ${entry.value}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ),
+        const SizedBox(height: 5),
         Text(
-          'Aster would ask before adding this event. This preview is not connected to Google Calendar.',
+          '$action · expires ${expiresAt.toLocal()}',
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 9),
+        Text(
+          'The backend binds approval to these details. A changed or expired action requires a new review.',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
-            height: 1.45,
+            height: 1.4,
           ),
         ),
         const SizedBox(height: 14),
@@ -283,13 +367,15 @@ class ApprovalRequestCard extends StatelessWidget {
           runSpacing: 8,
           children: [
             FilledButton.icon(
-              onPressed: () => onDecision(true),
+              onPressed: busy ? null : () => onDecision(true),
               icon: const Icon(Icons.check, size: 17),
-              label: const Text('Approve demo'),
+              label: Text(
+                simulated ? 'Approve simulated action' : 'Approve action',
+              ),
             ),
             OutlinedButton(
-              onPressed: () => onDecision(false),
-              child: const Text('Decline demo'),
+              onPressed: busy ? null : () => onDecision(false),
+              child: const Text('Reject'),
             ),
           ],
         ),
@@ -299,24 +385,41 @@ class ApprovalRequestCard extends StatelessWidget {
 }
 
 class ExecutionResultCard extends StatelessWidget {
-  const ExecutionResultCard({required this.message, super.key});
+  const ExecutionResultCard({
+    required this.message,
+    required this.verified,
+    required this.simulated,
+    super.key,
+  });
 
   final String message;
+  final bool verified;
+  final bool simulated;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Icon(Icons.info_outline_rounded, color: AppTokens.amber),
+        Icon(
+          verified ? Icons.task_alt_rounded : Icons.info_outline_rounded,
+          color: verified ? AppTokens.forest : AppTokens.amber,
+        ),
         const SizedBox(width: 11),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'No external action was performed',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      verified ? 'Result verified by backend' : 'Task result',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  DemoBadge(label: simulated ? 'SIMULATED' : 'BACKEND'),
+                ],
               ),
               const SizedBox(height: 4),
               Text(
@@ -344,7 +447,7 @@ class RecoveryStateCard extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Icon(Icons.wifi_off_rounded, color: AppTokens.red),
+        const Icon(Icons.error_outline_rounded, color: AppTokens.red),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
