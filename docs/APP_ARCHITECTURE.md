@@ -25,13 +25,15 @@ flowchart LR
 
 ## Client structure
 
-Create `apps/universal_client/` with the official Flutter CLI after architecture review. Keep feature code grouped by behavior, not by platform:
+The Flutter client is initialized at `apps/universal_client/` with the official CLI. Keep feature code grouped by behavior, not by platform:
 
 - `app/`: bootstrap, router, app configuration.
 - `core/`: API client, auth session, errors, real-time connection, shared utilities.
 - `design_system/`: tokens, themes, responsive layout primitives, shared controls.
 - `features/assistant`, `tasks`, `approvals`, `integrations`, `activity`: presentation and application state for the MVP.
 - `platform/`: interfaces and platform adapters for storage, voice, notifications, and later Bluetooth.
+
+The current shell includes assistant, tasks, approvals, integrations, activity, settings, adaptive navigation, light/dark themes, typed task/event models, and one Dio API boundary. Calendar and command samples remain local demo content; they are not connected to FastAPI or Google Calendar.
 
 Add domain/data separation where it clarifies real workflows; avoid empty layers and speculative modules.
 

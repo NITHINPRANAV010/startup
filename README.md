@@ -12,22 +12,23 @@ A cross-platform personal assistant that carries out authorized tasks across app
 
 ## Current status
 
-The architecture foundation is documented in `docs/`. No Flutter client or FastAPI backend code is being initialized in this architecture-review milestone. The first implementation slice, after architecture review, is a real Google Calendar event flow: command, plan, tool selection, approval, execution, and verification. Mock behavior must be labeled and cannot count as a completed real integration.
+The architecture foundation is documented in `docs/`, and the first Flutter shell is in `apps/universal_client/`. The client currently uses clearly labeled sample data; no FastAPI backend or Google Calendar action is connected. The first real integration slice remains command, plan, tool selection, backend approval, execution, and verification.
 
 ## Repository map
 
-- `apps/universal_client/` — planned Flutter client, initialized after architecture review.
+- `apps/universal_client/` — Flutter client with adaptive navigation, assistant workflow preview, task/approval/integration/activity/settings pages, typed contracts, and centralized Dio setup.
 - `backend/` — planned FastAPI modular monolith, not yet implemented.
 - `docs/` — concise architecture, design, platform, UI/UX, API, and roadmap decisions.
 
 ## Development
 
-The Flutter SDK is installed on the development laptop, but the app project is intentionally not initialized until the architecture is reviewed. After approval and app-shell creation:
+The Flutter app is initialized for Android, iOS, Web, Windows, macOS, and Linux. Start the Web preview from the app directory:
 
 ```powershell
 cd apps/universal_client
-flutter pub get
 flutter run -d chrome
 ```
+
+To point the client at a future FastAPI instance, pass `--dart-define=API_BASE_URL=https://your-api`. The default local URL is `http://localhost:8000`.
 
 See `docs/CROSS_PLATFORM.md` for the current Windows ARM64, Android SDK, and build-tool status. Never place credentials or `.env` files in the repository; use local machine environment settings or a secrets manager.

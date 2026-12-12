@@ -2,19 +2,20 @@
 
 Keep work milestone-based and verify each milestone before expanding scope.
 
-## 1. Architecture and environment foundation — current
+## 1. Architecture and environment foundation — complete
 
 - Verify Flutter, Android command-line tools, Windows C++ toolchain, and Web target.
 - Document the cross-platform client, backend boundaries, responsive design system, typed API/events, and first Calendar workflow.
-- Review and approve this architecture before initializing the client implementation.
+- Architecture approved before client initialization.
 
 **Complete when:** docs are concise and consistent, `flutter doctor -v` results and blockers are recorded, and no unverified platform/dependency claims remain.
 
-## 2. Flutter application shell — after review
+## 2. Flutter application shell — complete
 
-- Initialize `apps/universal_client/` with the official Flutter CLI for Android, Windows, and Web.
-- Add Riverpod, GoRouter, shared themes/tokens, adaptive navigation, and real loading/error/empty states.
-- Use mock task responses only to build/test UI and label them clearly.
+- Initialized `apps/universal_client/` with the official Flutter CLI for Android, iOS, Windows, macOS, Linux, and Web.
+- Added Riverpod, GoRouter, Dio, typed request/task/approval/event models, shared themes/tokens, adaptive navigation, and task workflow components.
+- Added assistant, tasks, approvals, integrations, activity, and settings screens. All sample actions are labeled and cannot claim execution.
+- Dart formatting, static analysis, unit/widget tests, Web production build, and Chrome run passed.
 
 ## 3. Real vertical slice: Google Calendar
 

@@ -1,0 +1,35 @@
+{
+    "name": "Aster — Personal AI",
+    "short_name": "Aster",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#101113",
+    "theme_color": "#101113",
+    "description": "A personal AI assistant that plans tasks, requests approval, and reports verified outcomes.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
