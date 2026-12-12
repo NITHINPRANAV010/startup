@@ -1,0 +1,37 @@
+# Flutter and Dart outputs
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+build/
+coverage/
+**/Generated.xcconfig
+**/Flutter/ephemeral/
+
+# IDE and local tooling
+.idea/
+.vscode/
+.DS_Store
+*.iml
+
+# JavaScript tooling (not used by the Flutter client, but ignore local leftovers)
+node_modules/
+.expo/
+
+# Secrets, credentials, and environment files: never commit these
+.env*
+secrets/
+credentials*.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp

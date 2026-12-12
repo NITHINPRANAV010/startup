@@ -1,0 +1,29 @@
+# Project Instructions
+
+## Product purpose
+
+Build a universal, action-oriented personal assistant. Users give a goal; the system plans work, asks for approval when required, executes authorized actions, verifies the result, and explains what happened. This is an execution product, not a generic chatbot. The mobile app, desktop app, web client, and future wearable are interfaces to the same centralized backend.
+
+## Architecture invariants
+
+- Use Flutter and Dart for one adaptive client codebase. Prioritize Android, Windows, and Web; keep iOS, macOS, and Linux compatibility in view.
+- Keep AI orchestration, tool selection, permissions, approvals, and execution in the centralized Python FastAPI modular monolith. Do not duplicate business logic in clients or split into microservices without evidence.
+- The backend is authoritative for tasks, approvals, and external actions. Clients display backend events and may cache views, but local state never confirms an external action.
+- Use typed API models and structured, allow-listed response components. Never render LLM-generated code or claim mock progress/results are real.
+- Keep platform-specific audio, notifications, secure storage, Bluetooth, and desktop capabilities behind interfaces. Add plugins only after checking target-platform support.
+- Wearable hardware is outside the current milestone.
+
+## Security and Git
+
+- Never commit secrets, credentials, OAuth tokens, private keys, or environment files. Keep `.env*`, credential JSON, certificates, and signing keys ignored.
+- The backend enforces user isolation and sensitive-action approval. External OAuth tokens remain server-side and encrypted.
+- Before every commit and push, inspect the complete diff and check for secrets. Push completed work to the configured GitHub repository as requested.
+
+## Development workflow
+
+- Read these instructions and the concise docs in `docs/` before changing architecture or behavior. Update docs when decisions or implementation change.
+- Use the official Flutter CLI and current stable Flutter/Dart docs. Verify every dependency on Android, Windows ARM64, and Web before adopting it.
+- Keep the backend modular monolith and implement one complete vertical slice before adding integrations: command, plan, tool, approval, execution, and verified result.
+- Use mocks for tests or blocked credentials only; label simulated behavior in UI and documentation. Do not mark a real integration complete until an external result is verified.
+- Run `dart format`, `flutter analyze`, tests, and available platform builds for implementation milestones. Report unavailable toolchains and blocked targets accurately.
+- Prefer simple, affordable implementations. Do not introduce multiple agents, vector databases, extra services, or empty modules without a demonstrated need.
