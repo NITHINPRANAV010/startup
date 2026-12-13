@@ -217,6 +217,7 @@ def approval_decision(
         body.decision,
         body.idempotency_key,
         request.app.state.tool_registry,
+        request.app.state.settings,
     )
 
 

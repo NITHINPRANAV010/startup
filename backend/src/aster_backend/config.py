@@ -25,6 +25,7 @@ class Settings(BaseSettings):
         "http://localhost:5217",
         "http://127.0.0.1:5217",
     ]
+    enable_calendar_simulation: bool = False
     max_agent_turns: int = 4
     max_command_length: int = 4000
     approval_ttl_minutes: int = 15

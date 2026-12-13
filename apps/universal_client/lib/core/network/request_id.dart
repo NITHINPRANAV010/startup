@@ -7,5 +7,5 @@ int _sequence = 0;
 String createRequestId() => [
   DateTime.now().microsecondsSinceEpoch,
   _sequence++,
-  _random.nextInt(1 << 32),
+  _random.nextInt(1 << 30),
 ].join('-');

@@ -28,6 +28,18 @@ logger = logging.getLogger(__name__)
 TERMINAL_TASK_STATES = {"completed", "failed", "cancelled", "rejected"}
 
 
+def tool_allowed(actor: Actor, spec: ToolSpec, settings: Settings) -> bool:
+    if spec.required_permissions.issubset(actor.permissions):
+        return True
+    return (
+        settings.app_env in {"development", "test"}
+        and settings.enable_calendar_simulation
+        and "agent:use" in actor.permissions
+        and spec.simulated
+        and spec.name in {"calendar_availability", "calendar_create_event"}
+    )
+
+
 def action_hash(user_id: str, action: str, parameters: dict[str, Any], expires_at: datetime) -> str:
     payload = {
         "user_id": user_id,
@@ -203,7 +215,7 @@ def start_task(
                 spec = registry.get(call.name)
                 if spec is None:
                     raise ValueError("unknown_tool")
-                if not spec.required_permissions.issubset(actor.permissions):
+                if not tool_allowed(actor, spec, settings):
                     raise PermissionError("tool_permission_required")
                 try:
                     arguments = spec.input_model.model_validate(call.arguments)
@@ -362,8 +374,10 @@ def decide_approval(
     decision: str,
     decision_key: str,
     registry: dict[str, ToolSpec] | None = None,
+    settings: Settings | None = None,
 ) -> TaskSnapshot:
     registry = registry or build_tool_registry()
+    settings = settings or get_settings()
     approval = session.scalar(
         select(ApprovalRecord)
         .where(ApprovalRecord.id == approval_id, ApprovalRecord.user_id == actor.user_id)
@@ -409,11 +423,7 @@ def decide_approval(
         return task_snapshot(session, task)
 
     spec = registry.get(approval.action_name)
-    if (
-        spec is None
-        or not spec.requires_approval
-        or not spec.required_permissions.issubset(actor.permissions)
-    ):
+    if spec is None or not spec.requires_approval or not tool_allowed(actor, spec, settings):
         raise HTTPException(403, detail={"code": "tool_permission_required"})
     try:
         arguments = spec.input_model.model_validate(approval.parameters)

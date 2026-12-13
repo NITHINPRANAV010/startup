@@ -485,8 +485,9 @@ class _TaskWorkflow extends ConsumerWidget {
               if (task.errorCode != null) ...[
                 const SizedBox(height: 10),
                 RecoveryStateCard(
-                  message:
-                      'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
+                  message: task.errorCode == 'tool_permission_required'
+                      ? 'This action needs a permission or integration that is not enabled for your account. No action was run.'
+                      : 'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
                 ),
               ],
               if (!{

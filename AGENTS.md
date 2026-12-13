@@ -17,6 +17,7 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 
 - Never commit secrets, credentials, OAuth tokens, private keys, or environment files. Keep `.env*`, credential JSON, certificates, and signing keys ignored.
 - The backend enforces user isolation and sensitive-action approval. External OAuth tokens remain server-side and encrypted.
+- Calendar simulation requires an explicit development/test setting; real integrations must independently enforce OAuth scopes, permissions, and approval. Verify database TLS certificates and hostname before treating a deployment as secure.
 - Before every commit and push, inspect the complete diff and check for secrets. Push completed work to the configured GitHub repository as requested.
 
 ## Development workflow

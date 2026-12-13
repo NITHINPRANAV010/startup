@@ -179,7 +179,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       state = AsyncData(
         previous.copyWith(
           submitting: false,
-          message: 'The backend could not plan this task. Try again.',
+          message: 'The request could not be prepared or its response could not be read. Refresh and try again.',
         ),
       );
     }

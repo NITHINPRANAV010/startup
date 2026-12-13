@@ -11,12 +11,11 @@
 
 ## Live verification snapshot (2026-12-13)
 
-- **Supabase:** Auth settings and JWT signing-key endpoints returned HTTP 200 using the publishable key. A user session was not established here, so registration/login/logout/session restoration and live JWT validation remain unverified.
-- **PostgreSQL:** The backend loads `backend/.env` when started from the backend directory; the root-level path `backend.env` does not exist. The configured session-pooler host resolves, and the driver, port and TLS settings are correct, but the database rejects the configured pooler login. No migration or RLS change was attempted; existing data was not touched.
-- **Gemini:** `gemini-3.8-flash` and `gemini-3.6-flash` had HTTP 504s on chained function calls. `gemini-3.5-flash-lite` passed model validation and a live two-turn request using all registered tool schemas: availability was selected, simulated availability was returned, then a valid event proposal matched that slot. The complete backend orchestration also passed with a synthetic actor and temporary in-memory SQLite: approval was required, the simulated event was executed only after approval, the result was verified, token usage was recorded, and ordered task events were present. This does not verify PostgreSQL persistence or real Supabase authentication. The client uses bounded exponential retries; Calendar remains simulated.
-- **Web:** FastAPI health and the Flutter Web server returned HTTP 200; CORS allowed the Flutter origin. Calendar execution remains simulated.
-
-No paid billing was enabled. The live Flash-Lite request used the existing project configuration; project-level quotas can still block or rate-limit requests.
+- A signed-in user submitted a Calendar task in Flutter. PostgreSQL records a completed simulated result, live model token usage, availability and event tool events, an approved approval, and a verified result. The task, approval, and 12 events remained after a backend restart.
+- The session-pooler client connection negotiates TLS 1.3 with `sslmode=require`, but certificate verification failed because the certificate chain included a self-signed certificate. Download the Supabase CA certificate from Database Settings and configure `sslmode=verify-full` and `sslrootcert` locally; verify the connection. Do not commit certificates.
+- `pg_stat_ssl` reported false for the pooler-to-database leg. Supabase documents that enabling SSL enforcement protects that leg and disconnects existing clients; this setting has not been changed. See [Supabase pooler SSL guidance](https://supabase.com/kb/troubleshooting/pg_stat_ssl-shows-ssl-false-when-connecting-via-the-connection-pooler-59edc3).
+- Supabase sign-in and an authenticated task succeeded. Session restoration and isolation through two signed-in clients remain unverified. A direct RLS test using two confirmed Supabase user identities verified the task owner can read the task and the other user cannot read its task, approval or events or update it; no user IDs were printed.
+- `ENABLE_CALENDAR_SIMULATION=true` permits only registered simulated Calendar tools for authenticated users in development/test. Production and real tools retain their required permissions; simulated writes still require approval.
 
 ## Configure the local backend file
 
@@ -60,8 +59,7 @@ To verify PostgreSQL RLS, use an isolated Supabase project/database, not product
 
 ## Current limits
 
-- Calendar availability and event execution are simulated. Google Calendar OAuth is outside 4A.
-- `gemini-3.5-flash-lite` is selected because a live chained planning request passed with all registered tools after Flash and Flash 3.6 returned 504s. The authenticated backend workflow remains blocked until the pooler login succeeds and a real Supabase session is established.
-- Supabase Auth settings and JWKS returned HTTP 200. Sign-up, sign-in, sign-out, JWT validation and session restoration still need a local sign-in with the test user.
-- SQLite migration, theme isolation, and task/approval/event persistence across an application restart are automated. Live Gemini mode refuses SQLite before migrations. PostgreSQL migrations, RLS isolation, and restart persistence are blocked by pooler password authentication; no database changes were made.
-- Native Android and Windows toolchain blockers remain documented in [cross-platform status](C:/Agentic-ai/docs/CROSS_PLATFORM.md); Web remains the current verification target.
+- Milestone 4A remains open until certificate verification, pooler-to-database TLS, session restoration, and isolation through two real signed-in clients are verified.
+- Calendar tools remain simulated. Google Calendar OAuth is outside 4A.
+- Real external tools must independently verify OAuth scopes, integration state, permissions, and approval before execution; simulated permission exceptions must never apply to real adapters.
+- Native Android and Windows toolchain blockers remain in [cross-platform status](CROSS_PLATFORM.md).
