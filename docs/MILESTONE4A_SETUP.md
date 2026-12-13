@@ -12,7 +12,7 @@
 ## Live verification snapshot (2026-12-13)
 
 - A signed-in user submitted a Calendar task in Flutter. PostgreSQL records a completed simulated result, live model token usage, availability and event tool events, an approved approval, and a verified result. The task, approval, and 12 events remained after a backend restart.
-- The session-pooler client connection negotiates TLS 1.3 with `sslmode=require`, but certificate verification failed because the certificate chain included a self-signed certificate. Download the Supabase CA certificate from Database Settings and configure `sslmode=verify-full` and `sslrootcert` locally; verify the connection. Do not commit certificates.
+- The Supabase CA is stored in the ignored local `backend/secrets` directory. A fresh session-pooler connection succeeded with `sslmode=verify-full` and the CA, validating the certificate and hostname. Keep the CA local and out of Git.
 - `pg_stat_ssl` reported false for the pooler-to-database leg. Supabase documents that enabling SSL enforcement protects that leg and disconnects existing clients; this setting has not been changed. See [Supabase pooler SSL guidance](https://supabase.com/kb/troubleshooting/pg_stat_ssl-shows-ssl-false-when-connecting-via-the-connection-pooler-59edc3).
 - Supabase sign-in and an authenticated task succeeded. Session restoration and isolation through two signed-in clients remain unverified. A direct RLS test using two confirmed Supabase user identities verified the task owner can read the task and the other user cannot read its task, approval or events or update it; no user IDs were printed.
 - `ENABLE_CALENDAR_SIMULATION=true` permits only registered simulated Calendar tools for authenticated users in development/test. Production and real tools retain their required permissions; simulated writes still require approval.
@@ -59,7 +59,7 @@ To verify PostgreSQL RLS, use an isolated Supabase project/database, not product
 
 ## Current limits
 
-- Milestone 4A remains open until certificate verification, pooler-to-database TLS, session restoration, and isolation through two real signed-in clients are verified.
+- Milestone 4A remains open until pooler-to-database TLS after SSL enforcement, session restoration, and isolation through two real signed-in clients are verified.
 - Calendar tools remain simulated. Google Calendar OAuth is outside 4A.
 - Real external tools must independently verify OAuth scopes, integration state, permissions, and approval before execution; simulated permission exceptions must never apply to real adapters.
 - Native Android and Windows toolchain blockers remain in [cross-platform status](CROSS_PLATFORM.md).
