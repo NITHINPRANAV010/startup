@@ -12,9 +12,9 @@ A cross-platform personal assistant that turns user intent into planned, permiss
 
 ## Current implementation
 
-Milestone 3 established the simulated command and approval workflow. Milestone 4A adds live Gemini planning when configured, Supabase email authentication, token usage reporting, PostgreSQL migrations, user preferences, and database row policies. No external credentials are configured in this checkout, and Calendar availability/event execution remains simulated.
+Milestone 3 established the simulated command and approval workflow. Milestone 4A adds live Gemini planning when configured, Supabase email authentication, token usage reporting, PostgreSQL migrations, user preferences, and database row policies. Live Gemini and Supabase credentials are configured only in ignored local environment files; Calendar availability and event execution remain simulated.
 
-The backend persists tasks, approvals, and ordered events; a simulated event proposal must match a persisted availability result and still requires approval. See [the API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [roadmap](docs/APP_ROADMAP.md).
+The backend persists tasks, approvals, and ordered events; a simulated event proposal must match a persisted availability result and still requires approval. Gemini and Supabase credentials are configured only in the ignored local `backend/.env`. The current PostgreSQL URL still needs correction before live persistence and RLS can be verified. Calendar availability and event execution remain simulated. See [the API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [roadmap](docs/APP_ROADMAP.md).
 
 ## Run locally
 

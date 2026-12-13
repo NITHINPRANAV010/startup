@@ -40,7 +40,20 @@ class GeminiFunctionCallingModel:
         from google.genai import types
 
         self._types = types
-        self._client = genai.Client(api_key=api_key)
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=20_000,
+                retry_options=types.HttpRetryOptions(
+                    attempts=3,
+                    initial_delay=0.5,
+                    max_delay=2.0,
+                    exp_base=2.0,
+                    jitter=0.25,
+                    http_status_codes=[408, 429, 500, 502, 503, 504, 529],
+                ),
+            ),
+        )
         self._model = model
 
     @property

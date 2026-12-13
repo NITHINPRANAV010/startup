@@ -43,6 +43,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if settings.llm_provider == "gemini" and engine.dialect.name != "postgresql":
+            raise RuntimeError(
+                "Live Gemini mode requires PostgreSQL; SQLite is limited to mock/test mode"
+            )
         run_migrations(engine)
         if settings.llm_provider == "gemini":
             if getattr(model, "mode", "unavailable") != "live":

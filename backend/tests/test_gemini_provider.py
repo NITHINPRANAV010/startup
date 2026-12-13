@@ -1,6 +1,10 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect
+
 from aster_backend.agent import GeminiFunctionCallingModel, build_agent_model
 from aster_backend.config import Settings
 
@@ -77,3 +81,69 @@ def test_live_mode_never_falls_back_to_demo_without_a_key():
         assert "GEMINI_API_KEY" in str(error)
     else:
         raise AssertionError("live Gemini mode must not select the demo planner")
+
+
+def test_gemini_client_uses_bounded_exponential_retries(monkeypatch):
+    from google import genai
+
+    captured = {}
+
+    def fake_client(*, api_key, http_options):
+        captured.update(api_key=api_key, http_options=http_options)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(genai, "Client", fake_client)
+
+    model = GeminiFunctionCallingModel("test-key", "test-model")
+
+    assert model.mode == "live"
+    options = captured["http_options"]
+    assert options.timeout == 20_000
+    retry = options.retry_options
+    assert retry.attempts == 3
+    assert retry.initial_delay == 0.5
+    assert retry.max_delay == 2.0
+    assert retry.exp_base == 2.0
+    assert retry.jitter == 0.25
+    assert set(retry.http_status_codes) == {408, 429, 500, 502, 503, 504, 529}
+
+
+def test_registered_tool_schemas_convert_to_gemini_declarations():
+    from google.genai import types
+
+    from aster_backend.tools import build_tool_registry
+
+    registry = build_tool_registry()
+    declarations = [
+        types.FunctionDeclaration(
+            name=spec.name,
+            description=spec.description,
+            parameters_json_schema=spec.input_model.model_json_schema(),
+        )
+        for spec in registry.values()
+    ]
+    bundle = types.Tool(function_declarations=declarations)
+
+    assert len(bundle.function_declarations) == len(registry)
+    assert {item.name for item in bundle.function_declarations} == set(registry)
+
+
+def test_live_gemini_mode_rejects_sqlite_before_migration():
+    from aster_backend.main import create_app
+
+    engine = create_engine("sqlite://")
+    settings = Settings(
+        _env_file=None,
+        app_env="development",
+        database_url="sqlite://",
+        llm_provider="gemini",
+        gemini_api_key="test-key",
+    )
+    app = create_app(settings, database_engine=engine)
+
+    with pytest.raises(RuntimeError, match="requires PostgreSQL"):
+        with TestClient(app):
+            pass
+
+    assert not inspect(engine).has_table("alembic_version")
+    engine.dispose()
