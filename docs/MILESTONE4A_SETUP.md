@@ -9,7 +9,7 @@
 - FastAPI verifies Supabase asymmetric JWTs from the project's JWKS and validates legacy HS256 tokens through Supabase Auth's user endpoint. Publishable keys are accepted; service-role/secret keys are not needed.
 - SQLAlchemy task, approval, event, and user-theme preference records persist through Alembic. PostgreSQL migrations install user policies and create a `NOLOGIN NOBYPASSRLS` `aster_app` role. Each request transaction switches to this role and sets the authenticated user context; startup recovery uses a separate app-controlled system context. SQLite remains the local test default.
 
-Real Gemini, Supabase, and PostgreSQL connectivity have not been tested because no external credentials were supplied. Automated tests use fakes and SQLite. PostgreSQL RLS needs a live isolated database test after configuration.
+Live verification on 2026-12-13: Supabase Auth settings returned HTTP 200 using the configured publishable key. Gemini model lookup passed and one generation returned usage data but no tool call; a later function-call request returned HTTP 504. PostgreSQL remains configured as SQLite, so live PostgreSQL migration/RLS, Supabase registration/login/session flows, and the complete authenticated workflow are unverified. Automated tests use fakes and SQLite.
 
 ## Configure the local backend file
 
@@ -52,7 +52,7 @@ To verify PostgreSQL RLS, use an isolated Supabase project/database, not product
 ## Current limits
 
 - Calendar availability and event execution are simulated. Google Calendar OAuth is outside 4A.
-- Gemini function calling is implemented and unit-tested, but a live model call remains unverified until a key is entered.
-- Supabase UI/session handling and backend JWT validation are implemented; live sign-up and JWT verification need the project URL and publishable key.
-- SQLite migration, theme isolation, and task/approval/event persistence across an application restart are automated. PostgreSQL migrations/RLS require a configured isolated project for live verification.
+- Gemini model availability and a live generation were verified; dynamic function selection and the complete multi-step workflow remain unverified after one text-only response and a 504 on a later function-call request.
+- Supabase Auth settings returned HTTP 200 with the publishable key; sign-up, sign-in, sign-out, JWT validation, and session restoration still need a real test user.
+- SQLite migration, theme isolation, and task/approval/event persistence across an application restart are automated. PostgreSQL migrations/RLS require a PostgreSQL connection to an isolated project; the current local DATABASE_URL uses SQLite.
 - Native Android and Windows toolchain blockers remain documented in [cross-platform status](C:/Agentic-ai/docs/CROSS_PLATFORM.md); Web remains the current verification target.
