@@ -14,8 +14,11 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemini", "mock"] = "mock"
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.8-flash"
+    gemini_input_usd_per_million_tokens: float | None = None
+    gemini_output_usd_per_million_tokens: float | None = None
     supabase_url: str | None = None
     supabase_anon_key: str | None = None
+    supabase_publishable_key: str | None = None
     dev_auth_token: str | None = None
     dev_user_id: str = "local-user"
     cors_origins: Annotated[list[str], NoDecode] = [
@@ -26,6 +29,10 @@ class Settings(BaseSettings):
     max_command_length: int = 4000
     approval_ttl_minutes: int = 15
     database_echo: bool = False
+
+    @property
+    def supabase_api_key(self) -> str | None:
+        return self.supabase_publishable_key or self.supabase_anon_key
 
     @field_validator("cors_origins", mode="before")
     @classmethod

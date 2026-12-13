@@ -89,6 +89,9 @@ def task_snapshot(session: Session, task: TaskRecord) -> TaskSnapshot:
         result=task.result,
         error_code=task.error_code,
         simulated=task.simulated,
+        input_tokens=task.input_tokens,
+        output_tokens=task.output_tokens,
+        estimated_cost_usd=task.estimated_cost_usd,
         approval=summary,
         created_at=_as_utc(task.created_at),
         updated_at=_as_utc(task.updated_at),
@@ -145,6 +148,27 @@ def start_task(
                 [registry[name].llm_declaration() for name in sorted(registry)],
                 observations,
             )
+            task.input_tokens += turn.input_tokens
+            task.output_tokens += turn.output_tokens
+            if (
+                settings.gemini_input_usd_per_million_tokens is not None
+                and settings.gemini_output_usd_per_million_tokens is not None
+            ):
+                task.estimated_cost_usd = (
+                    task.input_tokens * settings.gemini_input_usd_per_million_tokens
+                    + task.output_tokens * settings.gemini_output_usd_per_million_tokens
+                ) / 1_000_000
+            if turn.input_tokens or turn.output_tokens:
+                append_event(
+                    session,
+                    task,
+                    "ai.usage",
+                    {
+                        "input_tokens": turn.input_tokens,
+                        "output_tokens": turn.output_tokens,
+                        "estimated_cost_usd": task.estimated_cost_usd,
+                    },
+                )
             if turn.text:
                 task.summary = turn.text[:3000]
             if not turn.tool_calls:

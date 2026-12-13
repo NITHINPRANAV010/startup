@@ -202,6 +202,7 @@ class _AuthenticationSectionState
         _message = 'Signed in. Your backend tasks are loading.';
       }
       ref.invalidate(agentWorkspaceProvider);
+      ref.invalidate(themeModeProvider);
     } on AuthException catch (error) {
       _message = error.message;
     } catch (_) {
@@ -259,6 +260,7 @@ class _AuthenticationSectionState
                   : () async {
                       await Supabase.instance.client.auth.signOut();
                       ref.invalidate(agentWorkspaceProvider);
+                      ref.invalidate(themeModeProvider);
                       if (mounted) setState(() => _message = 'Signed out.');
                     },
               icon: const Icon(Icons.logout_rounded, size: 17),

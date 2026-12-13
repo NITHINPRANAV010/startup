@@ -8,6 +8,7 @@ dependencies = [
   "uvicorn[standard]>=0.40,<1",
   "pydantic-settings>=2.7,<3",
   "sqlalchemy>=2.0.45,<3",
+  "alembic>=1.14,<2",
   "psycopg[binary]>=3.2,<4",
   "google-genai>=3.9,<4",
   "PyJWT[crypto]>=2.15,<3",

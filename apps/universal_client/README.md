@@ -10,10 +10,11 @@ Start the backend using [backend setup](../../backend/README.md), then from this
 flutter pub get
 flutter run -d chrome --web-port=5217 --no-pub `
   --dart-define=API_BASE_URL=http://localhost:8000 `
-  --dart-define=API_AUTH_TOKEN=your-local-development-token
+  --dart-define=SUPABASE_URL=https://your-project.supabase.co `
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=your-public-publishable-key
 ```
 
-Use the same value for `API_AUTH_TOKEN` and the backend’s local-only `DEV_AUTH_TOKEN`. The web port matches the example backend CORS configuration. For Android emulators, set `API_BASE_URL=http://10.0.2.2:8000`. Supabase sign-in can be enabled with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` Dart defines and matching backend Auth settings.
+The Supabase URL and publishable key enable email registration and sign-in; the SDK restores and refreshes its session. The web port matches the example backend CORS configuration. For local mock testing before Supabase is configured, use the same development-only value for `API_AUTH_TOKEN` and backend `DEV_AUTH_TOKEN`. For Android emulators, set `API_BASE_URL=http://10.0.2.2:8000`.
 
 ## Checks
 

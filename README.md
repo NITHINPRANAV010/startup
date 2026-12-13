@@ -12,7 +12,7 @@ A cross-platform personal assistant that turns user intent into planned, permiss
 
 ## Current implementation
 
-Milestone 3 connects the Flutter client to the FastAPI backend and completes the first Calendar-shaped workflow with simulated adapters. Calendar availability, event creation, email drafts, reminders, and device actions are all clearly marked as simulated; no external service is modified. The Gemini and Supabase credential settings are optional and are not configured in this checkout.
+Milestone 3 established the simulated command and approval workflow. Milestone 4A adds live Gemini planning when configured, Supabase email authentication, token usage reporting, PostgreSQL migrations, user preferences, and database row policies. No external credentials are configured in this checkout, and Calendar availability/event execution remains simulated.
 
 The backend persists tasks, approvals, and ordered events; a simulated event proposal must match a persisted availability result and still requires approval. See [the API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [roadmap](docs/APP_ROADMAP.md).
 
@@ -25,10 +25,11 @@ cd apps/universal_client
 flutter pub get
 flutter run -d chrome --web-port=5217 --no-pub `
   --dart-define=API_BASE_URL=http://localhost:8000 `
-  --dart-define=API_AUTH_TOKEN=your-local-development-token
+  --dart-define=SUPABASE_URL=https://your-project.supabase.co `
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=your-public-publishable-key
 ```
 
-Set `API_AUTH_TOKEN` to the same local-only `DEV_AUTH_TOKEN` configured for the backend. This token is for development and must not be used in production. For an Android emulator, use `http://10.0.2.2:8000` for the API URL.
+The Supabase URL and publishable key are public client configuration; never pass a Gemini key or database password to Flutter. For mock-only local testing before Supabase is configured, set `API_AUTH_TOKEN` to the backend's local-only `DEV_AUTH_TOKEN`. That token is accepted only in development/test. For an Android emulator, use `http://10.0.2.2:8000` for the API URL.
 
 ## Checks
 
@@ -46,4 +47,4 @@ flutter build web --no-pub
 
 See [cross-platform status](docs/CROSS_PLATFORM.md) for native platform prerequisites and current blockers. Never commit `.env` files, tokens, provider keys, or OAuth credentials.
 
-For verified checks, native blockers, and Milestone 4 credential setup, see [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md).
+For Milestone 3 checks, see [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md). For Milestone 4A setup and credential instructions, see [Milestone 4A setup](docs/MILESTONE4A_SETUP.md).

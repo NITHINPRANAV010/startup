@@ -42,6 +42,9 @@ class TaskSnapshot(BaseModel):
     result: dict[str, Any] | None = None
     error_code: str | None = None
     simulated: bool
+    input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_usd: float | None = None
     approval: ApprovalSummary | None = None
     created_at: datetime
     updated_at: datetime
@@ -76,7 +79,12 @@ class EventEnvelope(BaseModel):
     data: dict[str, Any]
 
 
+class UserPreferenceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    theme: Literal["system", "light", "dark"]
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     llm_provider: str
-    ai_mode: Literal["live", "mock"]
+    ai_mode: Literal["live", "mock", "unavailable"]

@@ -60,6 +60,26 @@ void main() {
       expect(snapshot.toJson()['status'], 'waiting_for_approval');
     });
 
+    test(
+      'task snapshots preserve live model usage and optional estimated cost',
+      () {
+        final snapshot = TaskSnapshot.fromJson({
+          'task_id': 'task-usage',
+          'command': 'Plan a meeting',
+          'status': 'waiting_for_input',
+          'sequence': 2,
+          'input_tokens': 123,
+          'output_tokens': 45,
+          'estimated_cost_usd': 0.00012,
+        });
+
+        expect(snapshot.inputTokens, 123);
+        expect(snapshot.outputTokens, 45);
+        expect(snapshot.estimatedCostUsd, 0.00012);
+        expect(snapshot.toJson()['estimated_cost_usd'], 0.00012);
+      },
+    );
+
     test('unknown event data stays typed as an inert payload', () {
       final event = TaskEventEnvelope.fromJson({
         'event_id': 'event-1',

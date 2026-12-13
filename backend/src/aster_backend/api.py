@@ -17,7 +17,13 @@ from sqlalchemy.orm import Session
 from aster_backend.auth import Actor, require_actor
 from aster_backend.db import get_session
 from aster_backend.events import broker, event_to_json, next_event
-from aster_backend.models import ApprovalRecord, TaskEventRecord, TaskRecord, utc_now
+from aster_backend.models import (
+    ApprovalRecord,
+    TaskEventRecord,
+    TaskRecord,
+    UserPreferenceRecord,
+    utc_now,
+)
 from aster_backend.orchestrator import append_event, decide_approval, start_task, task_snapshot
 from aster_backend.schemas import (
     ApprovalDecisionRequest,
@@ -26,6 +32,7 @@ from aster_backend.schemas import (
     EventTicketResponse,
     TaskList,
     TaskSnapshot,
+    UserPreferenceUpdate,
 )
 
 router = APIRouter()
@@ -99,6 +106,37 @@ def list_tasks(
         marker = f"{rows[-1].created_at.isoformat()}|{rows[-1].id}".encode()
         next_cursor = base64.urlsafe_b64encode(marker).decode().rstrip("=")
     return TaskList(items=[task_snapshot(session, task) for task in rows], next_cursor=next_cursor)
+
+
+@v1.get("/preferences")
+def get_preferences(actor: Actor = Depends(require_actor), session: Session = Depends(get_session)):
+    row = session.scalar(
+        select(UserPreferenceRecord).where(
+            UserPreferenceRecord.user_id == actor.user_id,
+            UserPreferenceRecord.key == "theme",
+        )
+    )
+    return {"theme": (row.value.get("theme") if row else None) or "system"}
+
+
+@v1.put("/preferences")
+def update_preferences(
+    body: UserPreferenceUpdate,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    row = session.scalar(
+        select(UserPreferenceRecord).where(
+            UserPreferenceRecord.user_id == actor.user_id,
+            UserPreferenceRecord.key == "theme",
+        )
+    )
+    if row is None:
+        row = UserPreferenceRecord(user_id=actor.user_id, key="theme", value={})
+        session.add(row)
+    row.value = {"theme": body.theme}
+    session.commit()
+    return {"theme": body.theme}
 
 
 @v1.get("/tasks/{task_id}", response_model=TaskSnapshot)
@@ -234,6 +272,8 @@ async def task_events(websocket: WebSocket, task_id: str, after_sequence: int = 
         return
     subscriber = broker.subscribe(task_id)
     with session_factory() as session:
+        # WebSocket tickets carry the verified user identity into PostgreSQL RLS.
+        session.info["actor_id"] = user_id
         task = session.scalar(
             select(TaskRecord).where(TaskRecord.id == task_id, TaskRecord.user_id == user_id)
         )

@@ -1,5 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../network/api_client.dart';
+import '../network/api_providers.dart';
 
 final themeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
   ThemeModeController.new,
@@ -7,12 +12,32 @@ final themeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
 
 class ThemeModeController extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.system;
+  ThemeMode build() {
+    final api = ref.read(apiClientProvider);
+    if (api.hasAuth) unawaited(_load(api));
+    return ThemeMode.system;
+  }
 
-  void setMode(ThemeMode mode) => state = mode;
+  void setMode(ThemeMode mode) {
+    state = mode;
+    final api = ref.read(apiClientProvider);
+    if (api.hasAuth) unawaited(api.setThemePreference(mode.name));
+  }
 
   void toggle() {
-    state = state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    setMode(state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
+  }
+
+  Future<void> _load(ApiClient api) async {
+    try {
+      final value = await api.getThemePreference();
+      state = ThemeMode.values.firstWhere(
+        (mode) => mode.name == value,
+        orElse: () => ThemeMode.system,
+      );
+    } catch (_) {
+      // Keep the local system theme if preferences are not reachable.
+    }
   }
 }
 

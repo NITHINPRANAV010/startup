@@ -9,6 +9,8 @@ FastAPI is the only authority for tasks and external actions. Use versioned REST
 | `GET` | `/health` | Report API readiness and selected AI/auth mode; contains no credentials. |
 | `POST` | `/api/v1/agent/commands` | Submit a command with a client request id for duplicate protection. |
 | `GET` | `/api/v1/tasks` | List the authenticated user’s tasks with cursor pagination. |
+| `GET` | `/api/v1/preferences` | Read the authenticated user’s persisted theme preference. |
+| `PUT` | `/api/v1/preferences` | Set the user’s theme to `system`, `light`, or `dark`. |
 | `GET` | `/api/v1/tasks/{task_id}` | Fetch the backend-authoritative snapshot and current sequence. |
 | `POST` | `/api/v1/tasks/{task_id}/cancel` | Cancel a task while it is still safe to stop. |
 | `GET` | `/api/v1/approvals` | List the user’s pending, unexpired approvals. |
@@ -23,7 +25,7 @@ Command submission currently plans and returns a task snapshot synchronously; th
 
 Start with `CommandRequest`, `TaskSnapshot`, `TaskStep`, `ApprovalRequest`, `ApprovalDecision`, and `CalendarEventPreview`. Model agent output as a discriminated set of recognized blocks: text, plan, progress, approval, Calendar preview, result, and error. Unknown block kinds must be safely ignored or rendered as a generic unsupported item, never executed.
 
-Event envelope: `event_id`, `task_id`, monotonically increasing `sequence`, `occurred_at`, `type`, and structured `data`. Current event names include `task.created`, `task.planning`, `tool.started`, `tool.completed`, `approval.required`, `approval.rejected`, `task.executing`, `task.verifying`, `task.completed`, `task.failed`, and `task.cancelled`. Clients refresh the authoritative snapshot on events and after reconnect; never infer successful external execution from a local animation.
+Event envelope: `event_id`, `task_id`, monotonically increasing `sequence`, `occurred_at`, `type`, and structured `data`. Current event names include `task.created`, `task.planning`, `ai.usage`, `tool.started`, `tool.completed`, `approval.required`, `approval.rejected`, `task.executing`, `task.verifying`, `task.completed`, `task.failed`, and `task.cancelled`. Task snapshots include cumulative input/output token counts and an optional estimated USD cost when rates are configured. Clients refresh the authoritative snapshot on events and after reconnect; never infer successful external execution from a local animation.
 
 ## Auth, errors, and safety
 

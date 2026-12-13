@@ -192,7 +192,7 @@ class _TaskRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    task.summary ?? 'Task ${task.id}',
+                    _taskSummary(task),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -215,6 +215,16 @@ class _TaskRow extends StatelessWidget {
       ),
     );
   }
+}
+
+String _taskSummary(TaskSnapshot task) {
+  final summary = task.summary ?? 'Task ${task.id}';
+  if (task.inputTokens == 0 && task.outputTokens == 0) return summary;
+  final cost = task.estimatedCostUsd;
+  final costLabel = cost == null
+      ? ''
+      : ' · approx \$${cost.toStringAsFixed(6)}';
+  return '$summary · Gemini ${task.inputTokens + task.outputTokens} tokens$costLabel';
 }
 
 String _label(TaskStatus status) => status.name

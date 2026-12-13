@@ -43,13 +43,21 @@ class ApiClient {
   String? get accessToken {
     if (supabaseAuthConfigured) {
       final session = Supabase.instance.client.auth.currentSession;
-      if (session != null) return session.accessToken;
+      return session?.accessToken;
     }
     return _apiAuthToken.isEmpty ? null : _apiAuthToken;
   }
 
   Future<Map<String, Object?>> health() async =>
       _object(await _dio.get('/health'));
+
+  Future<String> getThemePreference() async =>
+      (_object(await _dio.get('/api/v1/preferences'))['theme'] as String?) ??
+      'system';
+
+  Future<void> setThemePreference(String theme) async {
+    await _dio.put('/api/v1/preferences', data: {'theme': theme});
+  }
 
   Future<TaskSnapshot> submitCommand(CommandRequest request) async =>
       TaskSnapshot.fromJson(

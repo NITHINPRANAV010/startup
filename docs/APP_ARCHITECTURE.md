@@ -33,13 +33,13 @@ The Flutter client is initialized at `apps/universal_client/` with the official 
 - `features/assistant`, `tasks`, `approvals`, `integrations`, `activity`: presentation and application state for the MVP.
 - `platform/`: interfaces and platform adapters for storage, voice, notifications, and later Bluetooth.
 
-The current Flutter shell connects command entry, task history, approvals, cancellation, activity events, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; a development token can be supplied for local work. Structured execution components display the backend-reported simulated state. No Google Calendar, email, reminder, or device action is a real integration yet.
+The current Flutter shell connects command entry, task history, approvals, cancellation, activity, preferences, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; the development token is accepted only in development/test and is not a Supabase sign-in fallback. Structured execution components display backend-reported state. No Google Calendar, email, reminder, or device action is a real integration yet.
 
 Add domain/data separation where it clarifies real workflows; avoid empty layers and speculative modules.
 
 ## Backend structure
 
-Keep one deployable FastAPI service with clear internal modules: API/auth, task lifecycle, orchestration, tool registry, approval policy, provider adapter, persistence, real-time events, and audit history. The backend uses SQLAlchemy with local SQLite by default and can use PostgreSQL through `DATABASE_URL`; Supabase Auth JWT verification is optional configuration. The Flutter client must not call LLM providers or third-party action APIs directly. Development can use a deterministic mock planner; live planning uses Gemini function calling when configured.
+Keep one deployable FastAPI service with clear internal modules: API/auth, task lifecycle, orchestration, tool registry, approval policy, provider adapter, persistence, real-time events, and audit history. The backend uses SQLAlchemy and Alembic with local SQLite by default and PostgreSQL through `DATABASE_URL`; PostgreSQL migrations install RLS policies and run request transactions under a restricted role with the authenticated user context. Supabase Auth JWT verification is configurable. The Flutter client must not call LLM providers or third-party action APIs directly. Development can use a deterministic mock planner; live planning uses Gemini function calling when configured and must fail clearly if its key or selected model is invalid.
 
 ## First vertical slice: Google Calendar
 

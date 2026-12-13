@@ -19,6 +19,8 @@ class ProposedToolCall:
 class ModelTurn:
     text: str
     tool_calls: list[ProposedToolCall]
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class AgentModel(Protocol):
@@ -44,6 +46,10 @@ class GeminiFunctionCallingModel:
     @property
     def mode(self) -> str:
         return "live"
+
+    def validate_connection(self) -> None:
+        """Validate the API key and model name without sending user content."""
+        self._client.models.get(model=self._model)
 
     def next_turn(
         self, command: str, tools: list[dict[str, Any]], observations: list[dict[str, Any]]
@@ -88,7 +94,14 @@ class GeminiFunctionCallingModel:
                     arguments=dict(call.args or {}),
                 )
             )
-        return ModelTurn(text=response.text or "", tool_calls=calls)
+        usage = getattr(response, "usage_metadata", None)
+        return ModelTurn(
+            text=response.text or "",
+            tool_calls=calls,
+            input_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+            output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0)
+            + int(getattr(usage, "thoughts_token_count", 0) or 0),
+        )
 
 
 class DemoFunctionCallingModel:

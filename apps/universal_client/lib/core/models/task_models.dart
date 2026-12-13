@@ -173,6 +173,9 @@ class TaskSnapshot {
     this.result,
     this.errorCode,
     this.simulated = false,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.estimatedCostUsd,
     this.approval,
     this.createdAt,
     this.updatedAt,
@@ -188,6 +191,9 @@ class TaskSnapshot {
   final Map<String, Object?>? result;
   final String? errorCode;
   final bool simulated;
+  final int inputTokens;
+  final int outputTokens;
+  final double? estimatedCostUsd;
   final ApprovalSummary? approval;
   final DateTime? createdAt;
   final DateTime? updatedAt;
@@ -216,6 +222,9 @@ class TaskSnapshot {
       result: json['result'] == null ? null : _asObjectMap(json['result']),
       errorCode: json['error_code'] as String?,
       simulated: json['simulated'] as bool? ?? false,
+      inputTokens: json['input_tokens'] as int? ?? 0,
+      outputTokens: json['output_tokens'] as int? ?? 0,
+      estimatedCostUsd: (json['estimated_cost_usd'] as num?)?.toDouble(),
       approval: approvalJson == null
           ? null
           : ApprovalSummary.fromJson(_asObjectMap(approvalJson)),
@@ -235,6 +244,9 @@ class TaskSnapshot {
     'result': result,
     'error_code': errorCode,
     'simulated': simulated,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'estimated_cost_usd': estimatedCostUsd,
     'approval': approval == null
         ? null
         : {

@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
 from aster_backend.config import Settings, get_settings
-from aster_backend.db import Base, create_database_engine
+from aster_backend.db import create_database_engine, run_migrations
 from aster_backend.logging_config import configure_logging
 from aster_backend.models import TaskRecord
 from aster_backend.orchestrator import append_event
@@ -43,8 +43,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        Base.metadata.create_all(engine)
+        run_migrations(engine)
+        if settings.llm_provider == "gemini":
+            if getattr(model, "mode", "unavailable") != "live":
+                raise RuntimeError("Gemini is selected but GEMINI_API_KEY is not configured")
+            try:
+                model.validate_connection()
+            except Exception:
+                raise RuntimeError(
+                    "Gemini model validation failed; check GEMINI_API_KEY and GEMINI_MODEL"
+                ) from None
         with session_factory() as session:
+            session.info["is_admin"] = True
             interrupted = session.scalars(
                 select(TaskRecord).where(
                     TaskRecord.status.in_(["created", "planning", "executing", "verifying"])

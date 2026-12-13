@@ -25,12 +25,12 @@ def _jwks_client(url: str) -> PyJWKClient:
 
 
 def _verify_supabase_token(token: str, settings: Settings) -> Actor:
-    if not settings.supabase_url or not settings.supabase_anon_key:
+    api_key = settings.supabase_api_key
+    if not settings.supabase_url or not api_key:
         raise HTTPException(status_code=503, detail={"code": "auth_not_configured"})
     issuer = settings.supabase_url.rstrip("/") + "/auth/v1"
-    header = jwt.get_unverified_header(token)
-    algorithm = header.get("alg")
     try:
+        algorithm = jwt.get_unverified_header(token).get("alg")
         if algorithm in {"ES256", "RS256", "EdDSA"}:
             key = (
                 _jwks_client(issuer + "/.well-known/jwks.json").get_signing_key_from_jwt(token).key
@@ -47,7 +47,7 @@ def _verify_supabase_token(token: str, settings: Settings) -> Actor:
             # Supabase recommends server-side user validation for legacy shared-secret JWTs.
             response = httpx.get(
                 settings.supabase_url.rstrip("/") + "/auth/v1/user",
-                headers={"apikey": settings.supabase_anon_key, "Authorization": f"Bearer {token}"},
+                headers={"apikey": api_key, "Authorization": f"Bearer {token}"},
                 timeout=5,
             )
             response.raise_for_status()
@@ -99,4 +99,6 @@ def require_actor(
         raise HTTPException(
             status_code=401, detail={"code": "unauthorized"}, headers={"WWW-Authenticate": "Bearer"}
         )
-    return authenticate_token(credentials.credentials, request.app.state.settings)
+    actor = authenticate_token(credentials.credentials, request.app.state.settings)
+    request.state.actor_id = actor.user_id
+    return actor

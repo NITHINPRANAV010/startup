@@ -26,6 +26,14 @@ Keep work milestone-based and verify each milestone before expanding scope.
 - Verified the simulated Calendar workflow through plan, availability, approval, execution, and adapter-result verification.
 - Real Gemini planning, Supabase sign-in, Google OAuth, and external Calendar execution remain pending because credentials and the real integration are not configured.
 
+## 3A. Live AI, authentication, and persistence — implementation ready; live checks pending credentials
+
+- Gemini structured function calling now validates the model on backend startup, never falls back silently, and records token use with optional configured USD estimates.
+- Flutter email registration/login/logout uses Supabase Auth sessions; FastAPI validates project JWTs, with development tokens restricted to development/test.
+- Alembic migrations persist tasks, approvals, events, and theme preferences. PostgreSQL enables user-scoped RLS under a restricted `aster_app` role.
+- Automated fakes and SQLite tests pass. Live Gemini, Supabase registration/JWT, PostgreSQL migration, and RLS policy verification wait for credentials in local `backend/.env`.
+- See [Milestone 4A setup](MILESTONE4A_SETUP.md) for the configuration fields and verification steps.
+
 ## 4. Real vertical slice: Google Calendar
 
 - Connect a user through the approved auth flow and least-privilege Google OAuth.
