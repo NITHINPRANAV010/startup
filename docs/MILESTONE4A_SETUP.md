@@ -14,7 +14,7 @@
 - A signed-in user submitted a Calendar task in Flutter. PostgreSQL records a completed simulated result, live model token usage, availability and event tool events, an approved approval, and a verified result. The task, approval, and 12 events remained after a backend restart.
 - The Supabase CA is stored in the ignored local `backend/secrets` directory. A fresh session-pooler connection succeeded with `sslmode=verify-full` and the CA, validating the certificate and hostname. Keep the CA local and out of Git.
 - After SSL enforcement, a fresh connection and backend restart passed `verify-full`, and `pg_stat_ssl` reported TLS active on the pooler-to-database leg. See [Supabase pooler SSL guidance](https://supabase.com/kb/troubleshooting/pg_stat_ssl-shows-ssl-false-when-connecting-via-the-connection-pooler-59edc3).
-- Supabase sign-in and an authenticated task succeeded. The user reported that the second signed-in account could not see the first account’s tasks. Session restoration and reverse-direction client isolation remain unverified. A direct RLS test using two confirmed Supabase user identities verified the task owner can read the task and the other user cannot read its task, approval or events or update it; no user IDs were printed.
+- Supabase sign-in and an authenticated task succeeded. The user confirmed session restoration after browser refresh and that each signed-in account could not see the other account’s task. A direct RLS test using two confirmed Supabase user identities verified the task owner can read the task and the other user cannot read its task, approval or events or update it; no user IDs were printed.
 - `ENABLE_CALENDAR_SIMULATION=true` permits only registered simulated Calendar tools for authenticated users in development/test. Production and real tools retain their required permissions; simulated writes still require approval.
 
 ## Configure the local backend file
@@ -26,7 +26,7 @@ The local file is [backend/.env](C:/Agentic-ai/backend/.env). It was created fro
 | `GEMINI_API_KEY` | [Google AI Studio API keys](https://aistudio.google.com/api-keys). Keep this server-side. |
 | `SUPABASE_URL` | Supabase Dashboard → Project Settings → API. Use the project URL. |
 | `SUPABASE_PUBLISHABLE_KEY` | The same Supabase API settings page. This is the current client-safe publishable key. The backend also accepts legacy `SUPABASE_ANON_KEY`, but prefer the publishable key. Do not use a service-role or secret key. |
-| `DATABASE_URL` | Supabase Dashboard → Connect → Session pooler. Copy the full connection details and use `postgresql+psycopg://` as the SQLAlchemy scheme. Percent-encode reserved characters in the password and require TLS with `sslmode=require`. Alembic startup migrations need database DDL and CREATEROLE privileges. |
+| `DATABASE_URL` | Supabase Dashboard → Connect → Session pooler. Copy the full connection details and use `postgresql+psycopg://` as the SQLAlchemy scheme. Percent-encode reserved characters in the password and use `sslmode=verify-full` with the locally downloaded Supabase CA configured via `sslrootcert`. Alembic startup migrations need database DDL and CREATEROLE privileges. |
 
 For PostgreSQL, use the supplied owner connection for migrations. The migration creates `aster_app` without login or `BYPASSRLS`, grants it only table access, and grants membership to the current database login. Every request then executes as `aster_app`, including when the pooler login itself can bypass RLS. Do not remove the role switch or disable RLS.
 
@@ -59,7 +59,7 @@ To verify PostgreSQL RLS, use an isolated Supabase project/database, not product
 
 ## Current limits
 
-- Milestone 4A remains open until session restoration and reverse-direction isolation through two real signed-in clients are verified.
+- Milestone 4A is complete for the approved live Gemini, Supabase sign-in, PostgreSQL persistence, and simulated Calendar workflow. Browser session restoration and two-way client task isolation were confirmed by the user. Registration and logout were not independently re-exercised in this final check.
 - Calendar tools remain simulated. Google Calendar OAuth is outside 4A.
 - Real external tools must independently verify OAuth scopes, integration state, permissions, and approval before execution; simulated permission exceptions must never apply to real adapters.
 - Native Android and Windows toolchain blockers remain in [cross-platform status](CROSS_PLATFORM.md).
