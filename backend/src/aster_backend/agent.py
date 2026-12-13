@@ -99,17 +99,33 @@ class GeminiFunctionCallingModel:
                 temperature=0.1,
             ),
         )
-        calls = []
-        for call in response.function_calls or []:
-            calls.append(
-                ProposedToolCall(
-                    name=call.name or "",
-                    arguments=dict(call.args or {}),
-                )
+        candidate_parts = [
+            part
+            for candidate in getattr(response, "candidates", None) or []
+            if getattr(candidate, "content", None) is not None
+            for part in getattr(candidate.content, "parts", None) or []
+        ]
+        if candidate_parts:
+            function_calls = [
+                call
+                for part in candidate_parts
+                if (call := getattr(part, "function_call", None)) is not None
+            ]
+            response_text = "\n".join(
+                part_text
+                for part in candidate_parts
+                if isinstance((part_text := getattr(part, "text", None)), str) and part_text
             )
+        else:
+            function_calls = response.function_calls or []
+            response_text = response.text or ""
+        calls = [
+            ProposedToolCall(name=call.name or "", arguments=dict(call.args or {}))
+            for call in function_calls
+        ]
         usage = getattr(response, "usage_metadata", None)
         return ModelTurn(
-            text=response.text or "",
+            text=response_text,
             tool_calls=calls,
             input_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
             output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0)

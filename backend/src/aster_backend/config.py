@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/aster.db"
     llm_provider: Literal["gemini", "mock"] = "mock"
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-3.8-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_input_usd_per_million_tokens: float | None = None
     gemini_output_usd_per_million_tokens: float | None = None
     supabase_url: str | None = None

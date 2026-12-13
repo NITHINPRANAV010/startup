@@ -147,3 +147,42 @@ def test_live_gemini_mode_rejects_sqlite_before_migration():
 
     assert not inspect(engine).has_table("alembic_version")
     engine.dispose()
+
+
+def test_gemini_parses_structured_candidate_parts_without_text_convenience_property():
+    function_call = SimpleNamespace(
+        name="calendar_availability",
+        args={"date": "2026-12-14", "time_window": "evening"},
+    )
+    response = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[
+                        SimpleNamespace(text="Checking availability.", function_call=None),
+                        SimpleNamespace(text=None, function_call=function_call),
+                    ]
+                )
+            )
+        ],
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=20,
+            candidates_token_count=8,
+            thoughts_token_count=2,
+        ),
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return response
+
+    model = GeminiFunctionCallingModel("test-key", "test-model")
+    model._client = SimpleNamespace(models=FakeModels())
+    turn = model.next_turn("check tonight", [], [])
+
+    assert turn.text == "Checking availability."
+    assert len(turn.tool_calls) == 1
+    assert turn.tool_calls[0].name == "calendar_availability"
+    assert turn.tool_calls[0].arguments == {"date": "2026-12-14", "time_window": "evening"}
+    assert turn.input_tokens == 20
+    assert turn.output_tokens == 10

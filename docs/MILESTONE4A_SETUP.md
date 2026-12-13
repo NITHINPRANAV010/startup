@@ -2,7 +2,7 @@
 
 ## Implemented boundary
 
-- Gemini is selected only by `LLM_PROVIDER=gemini`. Startup checks the configured model with the Gemini Models API; missing keys or invalid configuration stop live mode. There is no fallback to the mock planner. The default `gemini-3.8-flash` model is listed as stable in [Google's model catalog](https://ai.google.dev/gemini-api/docs/models).
+- Gemini is selected only by `LLM_PROVIDER=gemini`. Startup checks the configured model with the Gemini Models API; missing keys or invalid configuration stop live mode. There is no fallback to the mock planner. The default is `gemini-3.5-flash-lite`. Live tests completed a two-turn tool workflow with this model after `gemini-3.8-flash` and `gemini-3.6-flash` returned 504s on chained function calls. Google describes Flash-Lite as cost-efficient for agentic tasks and currently lists free Standard input/output pricing; quotas and terms still apply ([model and pricing details](https://ai.google.dev/gemini-api/docs/pricing)).
 - Function calls remain proposals. The backend validates arguments, applies tool permissions, checks the Calendar availability observation, and still requires approval before a write. Calendar tools remain simulated.
 - Task snapshots store provider input/output token counts. Optional per-million-token rates produce an estimated USD cost. Set both rates from [Google's current pricing page](https://ai.google.dev/gemini-api/docs/pricing); leave them unset to show token counts without claiming a zero cost. The estimate covers token charges and not other account-level fees or discounts.
 - The Flutter Settings screen already supports email sign-up, sign-in, session restore, and sign-out through Supabase Flutter. A configured Supabase session is the only API bearer token used; the local development token is not used as a sign-in fallback.
@@ -11,12 +11,12 @@
 
 ## Live verification snapshot (2026-12-13)
 
-- **Supabase:** Auth settings returned HTTP 200 with the publishable key. The test account password was not entered into this session, so registration/login/logout/session restoration and live JWT validation remain unverified.
-- **PostgreSQL:** `DATABASE_URL` parses as PostgreSQL, but the current host is not a Supabase session-pooler host, TLS is not required, and the scheme is `postgresql` instead of `postgresql+psycopg`. A read-only connection failed DNS. No PostgreSQL migration or RLS change was attempted; existing data was not touched.
-- **Gemini:** `gemini-3.8-flash` model lookup and text generation passed, but function-call requests returned HTTP 504. All registered tool schemas construct locally. The ignored local `.env` now selects `gemini-3.6-flash`, which passed a live single-tool availability call and an isolated event-proposal call; the full chained follow-up still returned HTTP 504. The SDK call is bounded to three attempts, 20 seconds each, with exponential backoff for transient statuses.
+- **Supabase:** Auth settings and JWT signing-key endpoints returned HTTP 200 using the publishable key. A user session was not established here, so registration/login/logout/session restoration and live JWT validation remain unverified.
+- **PostgreSQL:** The backend loads `backend/.env` when started from the backend directory; the root-level path `backend.env` does not exist. The configured session-pooler host resolves, and the driver, port and TLS settings are correct, but the database rejects the configured pooler login. No migration or RLS change was attempted; existing data was not touched.
+- **Gemini:** `gemini-3.8-flash` and `gemini-3.6-flash` had HTTP 504s on chained function calls. `gemini-3.5-flash-lite` passed model validation and a live two-turn request using all registered tool schemas: availability was selected, simulated availability was returned, then a valid event proposal matched that slot. The complete backend orchestration also passed with a synthetic actor and temporary in-memory SQLite: approval was required, the simulated event was executed only after approval, the result was verified, token usage was recorded, and ordered task events were present. This does not verify PostgreSQL persistence or real Supabase authentication. The client uses bounded exponential retries; Calendar remains simulated.
 - **Web:** FastAPI health and the Flutter Web server returned HTTP 200; CORS allowed the Flutter origin. Calendar execution remains simulated.
 
-Google's current model pages mark Gemini 3.6 Flash as stable and function-calling capable, and Standard pricing lists a free tier for both 3.6 and 3.8 Flash; project quotas can vary. No paid billing was enabled. See [Gemini 3.6 Flash](https://aistudio.google.com/docs/models/gemini-3.6-flash), [Gemini 3.8 Flash](https://aistudio.google.com/docs/models/gemini-3.8-flash), and [Gemini pricing](https://aistudio.google.com/docs/pricing).
+No paid billing was enabled. The live Flash-Lite request used the existing project configuration; project-level quotas can still block or rate-limit requests.
 
 ## Configure the local backend file
 
@@ -61,7 +61,7 @@ To verify PostgreSQL RLS, use an isolated Supabase project/database, not product
 ## Current limits
 
 - Calendar availability and event execution are simulated. Google Calendar OAuth is outside 4A.
-- `gemini-3.6-flash` is selected in this local ignored configuration because its minimal function call passed while `gemini-3.8-flash` function-call attempts returned 504. A complete backend-managed multi-step task still needs a successful chained request after the PostgreSQL URL is corrected.
-- Supabase Auth settings returned HTTP 200 with the publishable key; sign-up, sign-in, sign-out, JWT validation, and session restoration still need a real test user.
-- SQLite migration, theme isolation, and task/approval/event persistence across an application restart are automated. Live Gemini mode now refuses SQLite before running migrations. PostgreSQL migrations/RLS and restart persistence require a working session-pooler URL and an isolated project.
+- `gemini-3.5-flash-lite` is selected because a live chained planning request passed with all registered tools after Flash and Flash 3.6 returned 504s. The authenticated backend workflow remains blocked until the pooler login succeeds and a real Supabase session is established.
+- Supabase Auth settings and JWKS returned HTTP 200. Sign-up, sign-in, sign-out, JWT validation and session restoration still need a local sign-in with the test user.
+- SQLite migration, theme isolation, and task/approval/event persistence across an application restart are automated. Live Gemini mode refuses SQLite before migrations. PostgreSQL migrations, RLS isolation, and restart persistence are blocked by pooler password authentication; no database changes were made.
 - Native Android and Windows toolchain blockers remain documented in [cross-platform status](C:/Agentic-ai/docs/CROSS_PLATFORM.md); Web remains the current verification target.
