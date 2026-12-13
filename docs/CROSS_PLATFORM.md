@@ -28,14 +28,15 @@ The client uses a centralized Dio provider and hand-written typed models for com
 
 The official Flutter CLI and `flutter doctor -v` are the environment gate. Record each detected toolchain issue; do not claim a target builds until its build has succeeded. Windows ARM64 target support is listed by Flutter, but this host currently exposes only a `windows-x64` device; verify native ARM64 output when a project and compatible build toolchain are available. iOS/macOS signing requires Apple tooling; Linux builds require a Linux environment.
 
-## Milestone 3 verification
+## Milestone 3 verification from C:\Agentic-ai (2026-12-13)
 
-- Dart formatting: passed for `lib/` and `test/` using the bundled Dart 3.14.3 executable. The shell PATH was stale, so the SDK executable was called by full path.
-- Flutter analysis: passed with no issues.
-- Flutter tests: 12 unit, API-contract, and widget tests passed with `--no-pub --no-test-assets`.
-- Backend checks: Ruff passed; 17 pytest cases passed, including Gemini function-call parsing with a fake SDK response, simulated Calendar approval and verification, restart-safe, exact-slot, and timezone preflight, user isolation, idempotency, WebSocket event replay, rejection, cancellation, and tool failure handling.
-- Flutter Web production build: not verified for the final UI. A prior M3 build passed before the final workflow component changes; subsequent release builds hit a locked OneDrive `assets` directory or stalled without producing a bundle when directed to a clean scratch folder.
-- Windows build: blocked before compilation because Windows Developer Mode/symlink support is disabled. Visual Studio’s Desktop development with C++ workload is also missing per `flutter doctor -v`. The SDK reports a Windows x64 host target on this ARM64 laptop; native ARM64 output is unverified.
-- Android debug APK: Gradle reached `assembleDebug`, then produced no further output or APK for over two minutes; the attempt was stopped. Android build remains unverified, with SDK license and duplicate ADB issues from `flutter doctor -v` still to resolve.
-- `flutter pub get` previously resolved package metadata but could not replace the generated Windows plugin symlink directory because it is a read-only OneDrive cloud placeholder. Web analyze, tests, and build succeeded using the resolved package config. Retry package resolution from a local non-synced checkout or after clearing the generated placeholder safely.
-- Gemini API key, Supabase project credentials, and Google OAuth credentials are absent. Live model, real sign-in, and external Calendar write/verification have not been tested or implemented; current action adapters are simulated.
+- The relocated checkout is clear of the OneDrive generated-file and asset lock failures. Flutter formatting, analysis, and all 13 default asset tests pass. Production Web compilation passes after the Web request-ID fix.
+- Flutter pub get resolved dependencies but returned an error when creating Windows plugin symlinks. Windows Developer Mode/symlink permission remains disabled. Analysis, tests, and Web builds ran from the generated package config with --no-pub.
+- Random.secure() blocked Chrome command submission before an HTTP POST. The client now uses a Web-compatible idempotency ID. A focused Chrome test was attempted, but Flutter reported an iframe JavaScript execution stall before a result. The complete interactive UI flow remains for a later manual browser check.
+- Backend Ruff checks and 19 pytest cases pass, including the shipped demo planner's simulated Calendar plan, approval, internally checked result, task history, and ordered events. Existing tests cover rejection, cancellation, tool failures, permissions, idempotency, and ticket-authenticated WebSocket replay. The documented CORS_ORIGINS example now starts correctly.
+- Android debug APK is unverified. A detailed Gradle retry failed with CXX1101 because SDK NDK 28.2.13676358 lacks source.properties. The sdkmanager repair attempt did not complete. Flutter doctor also reports unaccepted SDK licenses and duplicate adb binaries; the SDK manager warns of an SDK XML version mismatch.
+- Windows compilation is blocked first by Windows plugin symlink permission. Flutter doctor also reports missing Visual Studio with the Desktop development with C++ workload. Flutter exposes a windows-x64 target on this Windows ARM64 host; native ARM64 output is unverified.
+- Native Windows ARM64 Python 3.12 could not install locked psycopg-binary because it has no win_arm64 wheel. Local backend dependencies were restored with Python 3.11 x64 under emulation.
+- Real Gemini, Supabase, PostgreSQL, Google OAuth, and Google Calendar behavior remain unconfigured and unverified. All current action adapters are simulated.
+
+See MILESTONE3_VERIFICATION.md for local preview and Milestone 4 credential setup.

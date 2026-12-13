@@ -1,9 +1,9 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     supabase_anon_key: str | None = None
     dev_auth_token: str | None = None
     dev_user_id: str = "local-user"
-    cors_origins: list[str] = ["http://localhost:5217", "http://127.0.0.1:5217"]
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:5217",
+        "http://127.0.0.1:5217",
+    ]
     max_agent_turns: int = 4
     max_command_length: int = 4000
     approval_ttl_minutes: int = 15

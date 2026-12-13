@@ -23,7 +23,7 @@ Start the backend by following [backend setup](backend/README.md). In another Po
 ```powershell
 cd apps/universal_client
 flutter pub get
-flutter run -d chrome --web-port=5217 `
+flutter run -d chrome --web-port=5217 --no-pub `
   --dart-define=API_BASE_URL=http://localhost:8000 `
   --dart-define=API_AUTH_TOKEN=your-local-development-token
 ```
@@ -39,9 +39,11 @@ cd backend
 
 cd ..\apps\universal_client
 dart format --output=none --set-exit-if-changed lib test
-flutter analyze
-flutter test --no-test-assets
-flutter build web
+flutter analyze --no-pub
+flutter test --no-pub
+flutter build web --no-pub
 ```
 
 See [cross-platform status](docs/CROSS_PLATFORM.md) for native platform prerequisites and current blockers. Never commit `.env` files, tokens, provider keys, or OAuth credentials.
+
+For verified checks, native blockers, and Milestone 4 credential setup, see [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md).

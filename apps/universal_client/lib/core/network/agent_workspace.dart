@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
+
+import 'request_id.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -162,7 +163,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     state = AsyncData(previous.copyWith(submitting: true, clearMessage: true));
     try {
       final task = await _api.submitCommand(
-        CommandRequest(command: command, requestId: _newRequestId()),
+        CommandRequest(command: command, requestId: createRequestId()),
       );
       final refreshed = await _load(current: task);
       state = AsyncData(refreshed);
@@ -195,7 +196,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       final task = await _api.decideApproval(
         approval.id,
         approve: approve,
-        idempotencyKey: _newRequestId(),
+        idempotencyKey: createRequestId(),
       );
       state = AsyncData(await _load(current: task));
     } on DioException catch (error) {
@@ -259,9 +260,6 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       // Keep the last known snapshot and let the user refresh or reopen the task.
     }
   }
-
-  String _newRequestId() =>
-      '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}';
 }
 
 String _apiMessage(DioException error, int? statusCode) {

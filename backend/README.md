@@ -8,9 +8,7 @@ From the repository root:
 
 ```powershell
 cd backend
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install uv
-.\.venv\Scripts\uv.exe sync --extra dev
+uv sync --extra dev --python 3.11
 Copy-Item .env.example .env
 ```
 

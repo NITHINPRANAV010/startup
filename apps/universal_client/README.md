@@ -8,7 +8,7 @@ Start the backend using [backend setup](../../backend/README.md), then from this
 
 ```powershell
 flutter pub get
-flutter run -d chrome --web-port=5217 `
+flutter run -d chrome --web-port=5217 --no-pub `
   --dart-define=API_BASE_URL=http://localhost:8000 `
   --dart-define=API_AUTH_TOKEN=your-local-development-token
 ```
@@ -19,9 +19,9 @@ Use the same value for `API_AUTH_TOKEN` and the backend’s local-only `DEV_AUTH
 
 ```powershell
 dart format --output=none --set-exit-if-changed lib test
-flutter analyze
-flutter test --no-test-assets
-flutter build web
+flutter analyze --no-pub
+flutter test --no-pub
+flutter build web --no-pub
 ```
 
 Android, Windows, iOS, macOS, and Linux projects are included. Native builds require their target toolchains; see [platform status](../../docs/CROSS_PLATFORM.md).
