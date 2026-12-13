@@ -9,7 +9,7 @@
 - FastAPI verifies Supabase asymmetric JWTs from the project's JWKS and validates legacy HS256 tokens through Supabase Auth's user endpoint. Publishable keys are accepted; service-role/secret keys are not needed.
 - SQLAlchemy task, approval, event, and user-theme preference records persist through Alembic. PostgreSQL migrations install user policies and create a `NOLOGIN NOBYPASSRLS` `aster_app` role. Each request transaction switches to this role and sets the authenticated user context; startup recovery uses a separate app-controlled system context. SQLite remains the local test default.
 
-Live verification on 2026-12-13: Supabase Auth settings returned HTTP 200 using the configured publishable key. Gemini model lookup passed and one generation returned usage data but no tool call; a later function-call request returned HTTP 504. PostgreSQL remains configured as SQLite, so live PostgreSQL migration/RLS, Supabase registration/login/session flows, and the complete authenticated workflow are unverified. Automated tests use fakes and SQLite.
+Live verification on 2026-12-13: Supabase Auth settings returned HTTP 200 using the configured publishable key. Gemini model lookup passed and one generation returned usage data but no tool call; a later function-call request returned HTTP 504. FastAPI health and the Flutter Web server returned HTTP 200, and CORS allowed the Flutter origin. PostgreSQL remains configured as SQLite, so live PostgreSQL migration/RLS, Supabase registration/login/session flows, and the complete authenticated workflow are unverified. Automated tests use fakes and SQLite.
 
 ## Configure the local backend file
 
