@@ -487,6 +487,12 @@ class _TaskWorkflow extends ConsumerWidget {
                 RecoveryStateCard(
                   message: task.errorCode == 'tool_permission_required'
                       ? 'This action needs a permission or integration that is not enabled for your account. No action was run.'
+                      : task.errorCode == 'execution_outcome_unknown'
+                      ? 'The Calendar result could not be confirmed. Check Google Calendar and task activity before retrying.'
+                      : task.errorCode == 'calendar_slot_unavailable'
+                      ? 'That Calendar slot is no longer free. No event was created; request a new time.'
+                      : task.errorCode == 'calendar_integration_failed'
+                      ? 'Google Calendar could not be checked. Review your connection and permissions, then retry.'
                       : 'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
                 ),
               ],

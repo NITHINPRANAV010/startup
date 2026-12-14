@@ -1,6 +1,6 @@
 # Google Calendar OAuth setup
 
-Milestone 4B implementation is in progress. The local OAuth fields are configured and an encryption key has been generated. OAuth transport primitives for PKCE, code exchange, refresh and revocation are tested with mocked HTTP responses. The OAuth callback, user-bound state, encrypted database storage, integration controls and real Calendar execution are not yet connected; configuring credentials alone does not enable real actions.
+Milestone 4B is implemented for the primary Google Calendar and tested with mocked Google responses. OAuth state, PKCE, encrypted PostgreSQL token storage, refresh and disconnect, real free/busy, approval, event creation and readback are wired into the backend and Flutter app. A real Google account authorization and approved event are still required before this milestone can be marked complete. Other adapters remain simulated.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project. In APIs & Services, enable Google Calendar API.
 2. Open Google Auth Platform, configure Branding and Audience, select testing where applicable, and add your Google account as a test user. Google may require verification before a public release.
@@ -16,3 +16,15 @@ Milestone 4B implementation is in progress. The local OAuth fields are configure
    Copy the output directly into `OAUTH_TOKEN_ENCRYPTION_KEY` in `backend/.env`, then clear it from the terminal. Keep a secure backup: changing or losing the key makes previously encrypted tokens unreadable. Keep the key separate from the database and out of Git.
 
 Google's authorization flow requires redirect URIs to match the registered URI and supports offline access for refresh tokens. See [Google web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+
+## Connect and verify locally
+
+1. Start FastAPI from `backend` and the Flutter application with the public Supabase URL and publishable key. Sign in to Aster.
+2. Open **Integrations**, select **Connect Google Calendar**, then **Open Google**. Complete Google's consent in the system browser using an approved test account. Return to Aster and select **Refresh status**. The callback displays a completion message and does not return Google tokens to the client.
+3. To test the real workflow, submit a Calendar command. Review the primary-calendar event preview and grant approval only when you explicitly want Google Calendar changed. Verify the resulting event in Google Calendar.
+4. Reconnect uses a new OAuth state and consent. Disconnect attempts Google revocation before removing the encrypted connection. A provider error does not select the simulated adapter.
+
+The localhost callback is suitable only when the browser reaches the backend on the same machine. For Android, iOS, and remote desktops, configure a reachable HTTPS backend callback and register that exact URI with Google. The app opens the system browser; return to Aster and refresh status. Native platform builds and return behavior still require device testing.
+
+OAuth callback access logs are filtered by the application. Any reverse proxy or hosting layer must also avoid recording callback query strings. `execution_outcome_unknown` means an event may have been created: inspect Google Calendar and task history before retrying. The existing Calendar default timezone is Asia/Kolkata; users should specify a different timezone in their command when needed.

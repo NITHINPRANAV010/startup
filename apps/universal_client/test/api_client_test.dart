@@ -91,6 +91,33 @@ void main() {
     expect(events.single.data['simulated'], isTrue);
   });
 
+  test('Google Calendar connection contracts reject an untrusted authorization host', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final data = options.path.endsWith('/status')
+                ? {
+                    'connected': true,
+                    'granted_scopes': ['calendar-scope'],
+                  }
+                : {'authorization_url': 'https://evil.example.test/auth'};
+            handler.resolve(
+              Response<dynamic>(requestOptions: options, data: data),
+            );
+          },
+        ),
+      );
+    final api = ApiClient(dio: dio);
+    final status = await api.googleCalendarStatus();
+    expect(status.connected, isTrue);
+    expect(status.scopes, ['calendar-scope']);
+    await expectLater(
+      api.beginGoogleCalendarAuthorization(),
+      throwsFormatException,
+    );
+  });
+
   test('creates ticket-authenticated websocket URI with sequence cursor', () {
     final api = ApiClient(
       dio: Dio(BaseOptions(baseUrl: 'https://api.example.test')),

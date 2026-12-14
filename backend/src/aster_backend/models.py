@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -104,6 +105,26 @@ class UserPreferenceRecord(Base):
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     key: Mapped[str] = mapped_column(String(80), nullable=False)
     value: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class GoogleOAuthStateRecord(Base):
+    __tablename__ = "google_oauth_states"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    encrypted_verifier: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GoogleCalendarConnectionRecord(Base):
+    __tablename__ = "google_calendar_connections"
+
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    encrypted_tokens: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    granted_scopes: Mapped[list] = mapped_column(JSON, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )

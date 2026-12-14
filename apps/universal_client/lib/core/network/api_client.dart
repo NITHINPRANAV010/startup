@@ -51,6 +51,26 @@ class ApiClient {
   Future<Map<String, Object?>> health() async =>
       _object(await _dio.get('/health'));
 
+  Future<GoogleCalendarStatus> googleCalendarStatus() async =>
+      GoogleCalendarStatus.fromJson(
+        _object(await _dio.get('/api/v1/integrations/google/status')),
+      );
+
+  Future<Uri> beginGoogleCalendarAuthorization() async {
+    final result = _object(
+      await _dio.post('/api/v1/integrations/google/authorize'),
+    );
+    final uri = Uri.parse(result['authorization_url'] as String);
+    if (uri.scheme != 'https' || uri.host != 'accounts.google.com') {
+      throw const FormatException('Invalid authorization endpoint');
+    }
+    return uri;
+  }
+
+  Future<void> disconnectGoogleCalendar() async {
+    await _dio.post('/api/v1/integrations/google/disconnect');
+  }
+
   Future<String> getThemePreference() async =>
       (_object(await _dio.get('/api/v1/preferences'))['theme'] as String?) ??
       'system';
@@ -62,7 +82,11 @@ class ApiClient {
   Future<TaskSnapshot> submitCommand(CommandRequest request) async =>
       TaskSnapshot.fromJson(
         _object(
-          await _dio.post('/api/v1/agent/commands', data: request.toJson()),
+          await _dio.post(
+            '/api/v1/agent/commands',
+            data: request.toJson(),
+            options: Options(receiveTimeout: const Duration(seconds: 180)),
+          ),
         ),
       );
 
@@ -102,6 +126,7 @@ class ApiClient {
           'decision': approve ? 'approve' : 'reject',
           'idempotency_key': idempotencyKey,
         },
+        options: Options(receiveTimeout: const Duration(seconds: 90)),
       ),
     ),
   );
@@ -156,4 +181,18 @@ Map<String, Object?> _asMap(Object? value) {
     return value.map((key, value) => MapEntry(key.toString(), value));
   }
   return const {};
+}
+
+class GoogleCalendarStatus {
+  const GoogleCalendarStatus({required this.connected, required this.scopes});
+  final bool connected;
+  final List<String> scopes;
+
+  factory GoogleCalendarStatus.fromJson(Map<String, Object?> json) =>
+      GoogleCalendarStatus(
+        connected: json['connected'] == true,
+        scopes: (json['granted_scopes'] as List<Object?>? ?? const [])
+            .whereType<String>()
+            .toList(),
+      );
 }

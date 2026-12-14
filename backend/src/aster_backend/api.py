@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from dataclasses import replace
 from datetime import UTC
 
 from fastapi import (
@@ -17,8 +18,11 @@ from sqlalchemy.orm import Session
 from aster_backend.auth import Actor, require_actor
 from aster_backend.db import get_session
 from aster_backend.events import broker, event_to_json, next_event
+from aster_backend.google_calendar import REQUIRED_SCOPES
+from aster_backend.google_calendar_adapter import GoogleCalendarAdapter
 from aster_backend.models import (
     ApprovalRecord,
+    GoogleCalendarConnectionRecord,
     TaskEventRecord,
     TaskRecord,
     UserPreferenceRecord,
@@ -37,6 +41,32 @@ from aster_backend.schemas import (
 
 router = APIRouter()
 v1 = APIRouter(prefix="/api/v1")
+
+
+def _calendar_context(actor: Actor, request: Request, session: Session):
+    registry = dict(request.app.state.tool_registry)
+    connection = session.get(GoogleCalendarConnectionRecord, actor.user_id)
+    if connection is None:
+        return actor, registry
+    adapter = GoogleCalendarAdapter(session, request.app.state.settings)
+    for name in ("calendar_availability", "calendar_create_event"):
+        spec = registry[name]
+        handler = adapter.availability if name == "calendar_availability" else adapter.create_event
+        verifier = (
+            (
+                lambda values, result, context: (
+                    result.get("simulated") is False and result.get("source") == "google_calendar"
+                )
+            )
+            if name == "calendar_availability"
+            else adapter.verify_event
+        )
+        registry[name] = replace(spec, handler=handler, verifier=verifier, simulated=False)
+    if REQUIRED_SCOPES.issubset(set(connection.granted_scopes)):
+        actor = Actor(
+            actor.user_id, actor.permissions | frozenset({"calendar:read", "calendar:write"})
+        )
+    return actor, registry
 
 
 def _get_task(session: Session, task_id: str, user_id: str) -> TaskRecord:
@@ -68,13 +98,9 @@ def submit_command(
     actor: Actor = Depends(require_actor),
     session: Session = Depends(get_session),
 ):
+    actor, registry = _calendar_context(actor, request, session)
     return start_task(
-        session,
-        actor,
-        body,
-        request.app.state.agent_model,
-        request.app.state.tool_registry,
-        request.app.state.settings,
+        session, actor, body, request.app.state.agent_model, registry, request.app.state.settings
     )
 
 
@@ -210,13 +236,14 @@ def approval_decision(
     actor: Actor = Depends(require_actor),
     session: Session = Depends(get_session),
 ):
+    actor, registry = _calendar_context(actor, request, session)
     return decide_approval(
         session,
         actor,
         approval_id,
         body.decision,
         body.idempotency_key,
-        request.app.state.tool_registry,
+        registry,
         request.app.state.settings,
     )
 

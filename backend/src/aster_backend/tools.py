@@ -54,6 +54,12 @@ class CalendarEventInput(ToolInput):
 
     @model_validator(mode="after")
     def validate_event_window(self):
+        zone = ZoneInfo(self.timezone)
+        if (
+            self.start_at.astimezone(zone).utcoffset() != self.start_at.utcoffset()
+            or self.end_at.astimezone(zone).utcoffset() != self.end_at.utcoffset()
+        ):
+            raise ValueError("Event offsets must match the named timezone")
         if self.end_at <= self.start_at:
             raise ValueError("Event end must be after its start")
         if self.end_at - self.start_at > timedelta(hours=8):
@@ -197,10 +203,12 @@ def _same_instant(value: datetime, candidate: Any) -> bool:
     return value.astimezone(UTC) == parsed.astimezone(UTC)
 
 
-def is_calendar_slot_available(values: CalendarEventInput, availability: dict[str, Any]) -> bool:
+def is_calendar_slot_available(
+    values: CalendarEventInput, availability: dict[str, Any], *, expected_simulated: bool = True
+) -> bool:
     slots = availability.get("available_slots")
     return (
-        availability.get("simulated") is True
+        availability.get("simulated") is expected_simulated
         and availability.get("timezone") == values.timezone
         and isinstance(slots, list)
         and any(

@@ -25,3 +25,11 @@ def configure_logging() -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, OAuthCallbackAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(OAuthCallbackAccessFilter())
+
+
+class OAuthCallbackAccessFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/api/v1/integrations/google/callback" not in record.getMessage()

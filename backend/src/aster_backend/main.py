@@ -11,6 +11,7 @@ from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
 from aster_backend.config import Settings, get_settings
 from aster_backend.db import create_database_engine, run_migrations
+from aster_backend.google_oauth_api import router as google_oauth_router
 from aster_backend.logging_config import configure_logging
 from aster_backend.models import TaskRecord
 from aster_backend.orchestrator import append_event
@@ -101,6 +102,12 @@ def create_app(
     async def request_logging(request: Request, call_next):
         started = time.monotonic()
         response = await call_next(request)
+        if request.url.path == "/api/v1/integrations/google/callback":
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; frame-ancestors 'none'"
+            )
         logger.info(
             "http request",
             extra={"event_type": f"{request.method} {request.url.path} {response.status_code}"},
@@ -109,6 +116,7 @@ def create_app(
         return response
 
     app.include_router(router)
+    app.include_router(google_oauth_router)
     return app
 
 

@@ -1,6 +1,6 @@
 # Milestone 4B: Real Google Calendar integration plan
 
-Status: proposed for user approval. Do not implement until approved.
+Status: approved and implementation underway. A real authorized account and an explicitly approved, verified event are still required for completion.
 
 ## Scope and prerequisites
 

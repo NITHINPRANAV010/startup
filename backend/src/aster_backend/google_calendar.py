@@ -84,6 +84,34 @@ class GoogleCalendarClient:
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise CalendarProviderError("calendar_availability_failed") from exc
 
+    def get_event(self, event_id: str) -> dict[str, Any] | None:
+        try:
+            response = self._client.get(
+                f"{GOOGLE_CALENDAR_API}/calendars/primary/events/{event_id}",
+                headers={"Authorization": f"Bearer {self._access_token}"},
+            )
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("invalid event")
+            return data
+        except (httpx.HTTPError, ValueError):
+            raise CalendarProviderError("calendar_read_failed") from None
+
+    def insert_event(self, payload: dict[str, Any]) -> None:
+        try:
+            response = self._client.post(
+                f"{GOOGLE_CALENDAR_API}/calendars/primary/events",
+                headers={"Authorization": f"Bearer {self._access_token}"},
+                json=payload,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError:
+            # A timeout or conflict can mean Google created the event. Never blindly retry.
+            raise CalendarProviderError("calendar_creation_outcome_unknown") from None
+
 
 class GoogleOAuthClient:
     """Google OAuth transport; callers must verify and consume state before exchange."""
@@ -112,6 +140,7 @@ class GoogleOAuthClient:
             "response_type": "code",
             "scope": " ".join(sorted(REQUIRED_SCOPES)),
             "access_type": "offline",
+            "prompt": "consent",
             "state": state,
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
@@ -148,7 +177,11 @@ class GoogleOAuthClient:
             )
             response.raise_for_status()
             payload = response.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("access_token"), str):
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(payload.get("access_token"), str)
+                or not payload["access_token"]
+            ):
                 raise ValueError("invalid token response")
             return payload
         except (httpx.HTTPError, ValueError):

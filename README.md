@@ -12,9 +12,9 @@ A cross-platform personal assistant that turns user intent into planned, permiss
 
 ## Current implementation
 
-Milestone 3 established the simulated command and approval workflow. Milestone 4A adds live Gemini planning when configured, Supabase email authentication, token usage reporting, PostgreSQL migrations, user preferences, and database row policies. Live Gemini and Supabase credentials are configured only in ignored local environment files; Calendar availability and event execution remain simulated.
+Milestone 4A established live Gemini planning, Supabase sign-in, PostgreSQL persistence, and a verified simulated Calendar workflow. Milestone 4B adds a backend-owned Google Calendar connection and real Calendar adapter; a real account authorization and approved Google event are still required to verify the integration. Other tools remain simulated.
 
-The backend persists tasks, approvals, and ordered events; a simulated event proposal must match a persisted availability result and still requires approval. Gemini and Supabase credentials are configured only in the ignored local `backend/.env`. The session-pooler endpoint now resolves, but PostgreSQL rejects the configured login; live persistence and RLS are not yet verified. Calendar availability and event execution remain simulated. See [the API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [roadmap](docs/APP_ROADMAP.md).
+The backend persists tasks, approvals, ordered events, and encrypted Google tokens. A Calendar write requires approval and Google readback verification. See [API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [Google Calendar setup](docs/MILESTONE4B_SETUP.md).
 
 ## Run locally
 

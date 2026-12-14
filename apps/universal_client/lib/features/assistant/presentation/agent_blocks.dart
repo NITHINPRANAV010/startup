@@ -338,6 +338,11 @@ class ApprovalRequestCard extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
+        if (!simulated && action == 'calendar_create_event')
+          Text(
+            'Calendar: your connected primary Google Calendar',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ...parameters.entries.map(
           (entry) => Padding(
             padding: const EdgeInsets.only(bottom: 4),

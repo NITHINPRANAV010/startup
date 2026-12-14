@@ -1,7 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../core/network/api_providers.dart';
 
 import '../../../core/theme/app_tokens.dart';
-import '../../../core/widgets/execution_boundary_note.dart';
 import '../../../core/widgets/page_frame.dart';
 import '../../../core/widgets/surface_card.dart';
 
@@ -24,15 +28,7 @@ class IntegrationsPage extends StatelessWidget {
             ?.copyWith(fontWeight: FontWeight.w700),
       ),
       const SizedBox(height: 12),
-      const _IntegrationCard(
-        name: 'Google Calendar',
-        description:
-            'Plan and create events after you review each proposed change.',
-        icon: Icons.calendar_month_rounded,
-        status: 'Not connected',
-        color: AppTokens.forest,
-        primary: true,
-      ),
+      const _GoogleCalendarConnection(),
       const SizedBox(height: 10),
       const _IntegrationCard(
         name: 'Gmail',
@@ -72,9 +68,214 @@ class IntegrationsPage extends StatelessWidget {
           ],
         ),
       ),
-      const SizedBox(height: 15),
-      const ExecutionBoundaryNote(),
     ],
+  );
+}
+
+class _GoogleCalendarConnection extends ConsumerStatefulWidget {
+  const _GoogleCalendarConnection();
+
+  @override
+  ConsumerState<_GoogleCalendarConnection> createState() =>
+      _GoogleCalendarConnectionState();
+}
+
+class _GoogleCalendarConnectionState
+    extends ConsumerState<_GoogleCalendarConnection>
+    with WidgetsBindingObserver {
+  GoogleCalendarStatus? _status;
+  Uri? _authorizationUrl;
+  String? _message;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    if (!ref.read(apiClientProvider).hasAuth) {
+      if (mounted) {
+        setState(() {
+          _status = null;
+          _message = 'Sign in to connect Google Calendar.';
+        });
+      }
+      return;
+    }
+    try {
+      final status = await ref.read(apiClientProvider).googleCalendarStatus();
+      if (mounted) {
+        setState(() {
+          _status = status;
+          _message = null;
+          if (status.connected) _authorizationUrl = null;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _message = 'Unable to check Google Calendar connection. Check your session and backend.',
+        );
+      }
+    }
+  }
+
+  Future<void> _prepare() async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final url = await ref
+          .read(apiClientProvider)
+          .beginGoogleCalendarAuthorization();
+      if (mounted) {
+        setState(() {
+          _authorizationUrl = url;
+          _message =
+              'Open Google to authorize, then return here and refresh status.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _message = 'Could not start Google authorization. Check your sign-in and backend OAuth configuration.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openGoogle() async {
+    final url = _authorizationUrl;
+    if (url == null) return;
+    try {
+      if (!await launchUrl(url, mode: LaunchMode.externalApplication) &&
+          mounted) {
+        setState(
+          () => _message = 'Could not open your browser. Check your browser settings and try again.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _message = 'Could not open your browser. Check your browser settings and try again.',
+        );
+      }
+    }
+  }
+
+  Future<void> _disconnect() async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await ref.read(apiClientProvider).disconnectGoogleCalendar();
+      await _refresh();
+      if (mounted) {
+        setState(() {
+          _authorizationUrl = null;
+          _message = 'Google Calendar disconnected.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _message =
+              'Disconnect failed. Check your connection and try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SurfaceCard(
+    padding: const EdgeInsets.all(17),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.calendar_month_rounded, color: AppTokens.forest),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Google Calendar',
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            StatusPill(
+              label: _status?.connected == true ? 'Connected' : 'Not connected',
+              color: AppTokens.forest,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Plan and create events after review. The default timezone is Asia/Kolkata; specify another timezone when needed.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (_status?.connected == true) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Granted: ${_status!.scopes.map((scope) => scope.split('/').last).join(', ')}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: _busy ? null : _prepare,
+              child: Text(
+                _status?.connected == true
+                    ? 'Reconnect'
+                    : 'Connect Google Calendar',
+              ),
+            ),
+            if (_authorizationUrl != null)
+              FilledButton(
+                onPressed: _busy ? null : _openGoogle,
+                child: const Text('Open Google'),
+              ),
+            if (_status?.connected == true)
+              OutlinedButton(
+                onPressed: _busy ? null : _disconnect,
+                child: const Text('Disconnect'),
+              ),
+            TextButton(
+              onPressed: _busy ? null : _refresh,
+              child: const Text('Refresh status'),
+            ),
+          ],
+        ),
+        if (_message != null) ...[
+          const SizedBox(height: 8),
+          Text(_message!, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ],
+    ),
   );
 }
 
@@ -85,14 +286,12 @@ class _IntegrationCard extends StatelessWidget {
     required this.icon,
     required this.status,
     required this.color,
-    this.primary = false,
   });
   final String name;
   final String description;
   final IconData icon;
   final String status;
   final Color color;
-  final bool primary;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -136,16 +335,6 @@ class _IntegrationCard extends StatelessWidget {
             ],
           ),
         ),
-        if (primary && MediaQuery.sizeOf(context).width > 550) ...[
-          const SizedBox(width: 14),
-          OutlinedButton(
-            onPressed: () => showDemoNotice(
-              context,
-              'Google Calendar connection is not implemented yet.',
-            ),
-            child: const Text('Connection setup'),
-          ),
-        ],
       ],
     ),
   );

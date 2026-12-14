@@ -203,7 +203,9 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       state = AsyncData(
         previous.copyWith(
           refreshing: false,
-          message: _apiMessage(error, error.response?.statusCode),
+          message: error.response == null
+              ? 'The approval response was interrupted. Check task history and Google Calendar before retrying.'
+              : _apiMessage(error, error.response?.statusCode),
         ),
       );
     }
@@ -276,8 +278,7 @@ String _apiMessage(DioException error, int? statusCode) {
     'approval_already_decided' => 'This approval was already decided.',
     'tool_permission_required' =>
       'This account does not have the required permission.',
-    'integration_failed' =>
-      'The simulated tool failed. No real integration ran.',
+    'integration_failed' => 'The integration failed. Check its connection and activity before retrying.',
     _ =>
       error.response == null
           ? 'Could not reach the backend. Check that it is running.'

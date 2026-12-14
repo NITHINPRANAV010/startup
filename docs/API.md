@@ -17,6 +17,10 @@ FastAPI is the only authority for tasks and external actions. Use versioned REST
 | `POST` | `/api/v1/approvals/{approval_id}/decision` | Approve or reject one exact, unexpired proposed action. |
 | `POST` | `/api/v1/events/ticket` | Issue a short-lived, single-use WebSocket ticket for an owned task. |
 | `GET` | `/api/v1/events` | Read recent persisted events for the authenticated user. |
+| `GET` | `/api/v1/integrations/google/status` | Read the signed-in user's Google Calendar connection and granted scopes. |
+| `POST` | `/api/v1/integrations/google/authorize` | Create an expiring, one-time OAuth state and return a Google authorization URL. |
+| `GET` | `/api/v1/integrations/google/callback` | Consume the OAuth state and store Google tokens encrypted on the backend. |
+| `POST` | `/api/v1/integrations/google/disconnect` | Revoke the Google grant and remove the user's stored connection. |
 | `WS` | `/api/v1/tasks/{task_id}/events` | Replay ordered events, then stream live task updates. |
 
 Command submission currently plans and returns a task snapshot synchronously; the event stream supports replay and later live updates. Approval decisions carry the decision and an idempotency key. The backend binds an approval to user, action parameters, and expiry, then revalidates all three before execution. A materially changed action requires a new approval. Calendar event proposals must be based on the task’s persisted availability result.
@@ -29,6 +33,6 @@ Event envelope: `event_id`, `task_id`, monotonically increasing `sequence`, `occ
 
 ## Auth, errors, and safety
 
-Send the Supabase Auth access token as a bearer credential on REST requests; FastAPI verifies it and applies user-level authorization. A local development bearer token is available only when explicitly configured for development/test. Do not put access tokens in URLs or logs. For browser-compatible WebSockets, first obtain a short-lived single-use ticket over authenticated REST, then send it in the first WebSocket message. Google OAuth is not implemented yet; future credentials and tokens must stay on the backend.
+Send the Supabase Auth access token as a bearer credential on REST requests; FastAPI verifies it and applies user-level authorization. A local development bearer token is available only when explicitly configured for development/test. Do not put access tokens in URLs or logs. For browser-compatible WebSockets, first obtain a short-lived single-use ticket over authenticated REST, then send it in the first WebSocket message. Google OAuth authorization codes and tokens are handled only by the backend; callback query strings must not be logged by application servers or proxies.
 
-Return structured errors for unauthenticated/forbidden access, invalid commands, expired or changed approvals, and integration failures. Never automatically retry consequential writes unless idempotency is enforced server-side. Client timeouts and network loss leave task state unknown until it is reconciled from the backend. All Calendar, email, reminder, and device adapters in the current implementation are simulated and identify themselves as such.
+Return structured errors for unauthenticated/forbidden access, invalid commands, expired or changed approvals, and integration failures. Never automatically retry consequential writes unless idempotency is enforced server-side. Client timeouts and network loss leave task state unknown until it is reconciled from the backend. Calendar uses the real adapter when the user has a connected Google account; the configured development simulation is labeled. Email, reminder, and device adapters remain simulated. A real Calendar provider error does not fall back to simulation.

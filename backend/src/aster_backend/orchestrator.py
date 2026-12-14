@@ -13,6 +13,7 @@ from aster_backend.agent import AgentModel
 from aster_backend.auth import Actor
 from aster_backend.config import Settings, get_settings
 from aster_backend.events import broker
+from aster_backend.google_calendar import CalendarProviderError
 from aster_backend.models import ApprovalRecord, TaskEventRecord, TaskRecord, utc_now
 from aster_backend.schemas import ApprovalSummary, CommandRequest, TaskSnapshot
 from aster_backend.tools import (
@@ -215,6 +216,12 @@ def start_task(
                 spec = registry.get(call.name)
                 if spec is None:
                     raise ValueError("unknown_tool")
+                if (
+                    not spec.simulated
+                    and spec.name.startswith("calendar_")
+                    and model.mode != "live"
+                ):
+                    raise ValueError("real_calendar_requires_live_planner")
                 if not tool_allowed(actor, spec, settings):
                     raise PermissionError("tool_permission_required")
                 try:
@@ -239,7 +246,9 @@ def start_task(
                         availability, dict
                     ):
                         raise ValueError("calendar_availability_required")
-                    if not is_calendar_slot_available(arguments, availability):
+                    if not is_calendar_slot_available(
+                        arguments, availability, expected_simulated=spec.simulated
+                    ):
                         raise ValueError("calendar_slot_unavailable")
                 if spec.risk == "read" and not read_executed:
                     append_event(
@@ -352,12 +361,17 @@ def start_task(
                 "one_sensitive_action_per_approval",
                 "calendar_availability_required",
                 "calendar_slot_unavailable",
+                "real_calendar_requires_live_planner",
             }
             else "invalid_tool_parameters"
         )
         task.status = "failed"
         task.error_code = code
         append_event(session, task, "task.failed", {"code": code})
+    except CalendarProviderError:
+        task.status = "failed"
+        task.error_code = "calendar_integration_failed"
+        append_event(session, task, "task.failed", {"code": task.error_code})
     except Exception as exc:
         code = str(exc) if str(exc) == "tool_call_limit" else "agent_execution_failed"
         task.status = "failed"
@@ -423,8 +437,25 @@ def decide_approval(
         return task_snapshot(session, task)
 
     spec = registry.get(approval.action_name)
+    required_event = session.scalar(
+        select(TaskEventRecord)
+        .where(
+            TaskEventRecord.task_id == task.id,
+            TaskEventRecord.user_id == actor.user_id,
+            TaskEventRecord.event_type == "approval.required",
+        )
+        .order_by(TaskEventRecord.sequence.desc())
+    )
+    if (
+        spec is not None
+        and required_event is not None
+        and required_event.data.get("simulated") != spec.simulated
+    ):
+        raise HTTPException(409, detail={"code": "integration_mode_changed"})
     if spec is None or not spec.requires_approval or not tool_allowed(actor, spec, settings):
         raise HTTPException(403, detail={"code": "tool_permission_required"})
+    if not spec.simulated and task.simulated:
+        raise HTTPException(409, detail={"code": "integration_mode_changed"})
     try:
         arguments = spec.input_model.model_validate(approval.parameters)
     except ValidationError as exc:
@@ -453,9 +484,18 @@ def decide_approval(
     context = ToolContext(actor.user_id, task.id, prior_tool_results)
     try:
         result = spec.handler(arguments, context)
-    except Exception:
+    except Exception as exc:
         task.status = "failed"
-        task.error_code = "integration_failed"
+        if isinstance(exc, CalendarProviderError) and str(exc) in {
+            "calendar_creation_outcome_unknown",
+            "calendar_verification_failed",
+            "calendar_read_failed",
+        }:
+            task.error_code = "execution_outcome_unknown"
+        elif isinstance(exc, CalendarProviderError) and str(exc) == "calendar_slot_unavailable":
+            task.error_code = "calendar_slot_unavailable"
+        else:
+            task.error_code = "integration_failed"
         append_event(session, task, "tool.failed", {"tool": spec.name, "code": task.error_code})
         append_event(session, task, "task.failed", {"code": task.error_code})
         logger.warning(
