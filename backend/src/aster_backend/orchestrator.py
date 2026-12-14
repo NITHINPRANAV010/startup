@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,12 @@ from aster_backend.agent import AgentModel
 from aster_backend.auth import Actor
 from aster_backend.config import Settings, get_settings
 from aster_backend.events import broker
-from aster_backend.google_calendar import CalendarProviderError
+from aster_backend.gmail import GmailProviderError
+from aster_backend.google_calendar import (
+    CalendarProviderError,
+    decrypt_tokens,
+    encrypt_tokens,
+)
 from aster_backend.models import ApprovalRecord, TaskEventRecord, TaskRecord, utc_now
 from aster_backend.schemas import ApprovalSummary, CommandRequest, TaskSnapshot
 from aster_backend.tools import (
@@ -41,7 +47,14 @@ def tool_allowed(actor: Actor, spec: ToolSpec, settings: Settings) -> bool:
     )
 
 
-def action_hash(user_id: str, action: str, parameters: dict[str, Any], expires_at: datetime) -> str:
+def action_hash(
+    user_id: str,
+    action: str,
+    parameters: dict[str, Any],
+    expires_at: datetime,
+    *,
+    secret: str | None = None,
+) -> str:
     payload = {
         "user_id": user_id,
         "action": action,
@@ -49,6 +62,8 @@ def action_hash(user_id: str, action: str, parameters: dict[str, Any], expires_a
         "expires_at": _as_utc(expires_at).isoformat(),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    if secret:
+        return hmac.new(secret.encode(), encoded.encode(), hashlib.sha256).hexdigest()
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
@@ -76,7 +91,34 @@ def append_event(
     return event
 
 
-def task_snapshot(session: Session, task: TaskRecord) -> TaskSnapshot:
+def approval_parameters(
+    approval: ApprovalRecord, settings: Settings | None = None
+) -> dict[str, Any]:
+    if approval.encrypted_parameters is None:
+        return approval.parameters
+    if approval.action_name == "gmail_send_email" and _as_utc(approval.expires_at) <= utc_now():
+        scrub_email_approval(approval)
+        return approval.parameters
+    settings = settings or get_settings()
+    try:
+        return decrypt_tokens(settings.oauth_token_encryption_key, approval.encrypted_parameters)
+    except (AttributeError, CalendarProviderError):
+        raise HTTPException(500, detail={"code": "approval_data_unavailable"}) from None
+
+
+def scrub_email_approval(approval: ApprovalRecord) -> None:
+    if approval.action_name == "gmail_send_email":
+        approval.parameters = {"redacted": True}
+        approval.encrypted_parameters = None
+
+
+def task_snapshot(
+    session: Session,
+    task: TaskRecord,
+    settings: Settings | None = None,
+    *,
+    transient_summary: str | None = None,
+) -> TaskSnapshot:
     approval = session.scalar(
         select(ApprovalRecord)
         .where(ApprovalRecord.task_id == task.id, ApprovalRecord.user_id == task.user_id)
@@ -87,7 +129,7 @@ def task_snapshot(session: Session, task: TaskRecord) -> TaskSnapshot:
         summary = ApprovalSummary(
             approval_id=approval.id,
             action=approval.action_name,
-            parameters=approval.parameters,
+            parameters=approval_parameters(approval, settings),
             expires_at=_as_utc(approval.expires_at),
             status=approval.status,
         )
@@ -96,7 +138,7 @@ def task_snapshot(session: Session, task: TaskRecord) -> TaskSnapshot:
         command=task.command,
         status=task.status,
         sequence=task.sequence,
-        summary=task.summary,
+        summary=transient_summary if transient_summary is not None else task.summary,
         steps=task.plan or [],
         selected_tools=task.selected_tools or [],
         result=task.result,
@@ -132,7 +174,7 @@ def start_task(
         )
     )
     if existing:
-        return task_snapshot(session, existing)
+        return task_snapshot(session, existing, settings)
 
     task = TaskRecord(
         user_id=actor.user_id,
@@ -153,6 +195,8 @@ def start_task(
     observations: list[dict[str, Any]] = []
     selected_names: list[str] = []
     proposed_calls: list[tuple[ToolSpec, Any]] = []
+    private_content_seen = False
+    transient_summary: str | None = None
 
     try:
         for _ in range(settings.max_agent_turns):
@@ -183,17 +227,29 @@ def start_task(
                     },
                 )
             if turn.text:
-                task.summary = turn.text[:3000]
+                if private_content_seen:
+                    transient_summary = turn.text[:3000]
+                else:
+                    task.summary = turn.text[:3000]
             if not turn.tool_calls:
                 if proposed_calls:
                     break
                 if observations:
                     task.status = "completed"
-                    task.result = {
-                        "message": turn.text or "Read-only task completed.",
-                        "verified": True,
-                        "simulated": task.simulated,
-                    }
+                    user_message = turn.text or "Read-only task completed."
+                    if private_content_seen:
+                        task.summary = "Email summary generated; message content was not retained."
+                        task.result = {
+                            "message": "Email summary generated; message content was not retained.",
+                            "verified": True,
+                            "simulated": task.simulated,
+                        }
+                    else:
+                        task.result = {
+                            "message": user_message,
+                            "verified": True,
+                            "simulated": task.simulated,
+                        }
                     append_event(session, task, "task.verifying", {"status": "verifying"})
                     task.status = "completed"
                     append_event(session, task, "task.completed", task.result)
@@ -205,7 +261,7 @@ def start_task(
                         "task.waiting_for_input",
                         {"message": turn.text or "Please provide the missing task details."},
                     )
-                return task_snapshot(session, task)
+                return task_snapshot(session, task, settings, transient_summary=transient_summary)
 
             # Execute at most one read tool per model turn so the next plan uses its result.
             read_executed = False
@@ -216,12 +272,11 @@ def start_task(
                 spec = registry.get(call.name)
                 if spec is None:
                     raise ValueError("unknown_tool")
-                if (
-                    not spec.simulated
-                    and spec.name.startswith("calendar_")
-                    and model.mode != "live"
-                ):
-                    raise ValueError("real_calendar_requires_live_planner")
+                if not spec.simulated and model.mode != "live":
+                    if spec.name.startswith("calendar_"):
+                        raise ValueError("real_calendar_requires_live_planner")
+                    if spec.name.startswith("gmail_"):
+                        raise ValueError("real_gmail_requires_live_planner")
                 if not tool_allowed(actor, spec, settings):
                     raise PermissionError("tool_permission_required")
                 try:
@@ -265,11 +320,14 @@ def start_task(
                     )
                     selected_names.append(spec.name)
                     observations.append({"tool": spec.name, "result": result})
+                    if spec.contains_user_content:
+                        private_content_seen = True
+                    audit_result = spec.audit_result(result) if spec.audit_result else result
                     append_event(
                         session,
                         task,
                         "tool.completed",
-                        {"tool": spec.name, "result": result, "simulated": task.simulated},
+                        {"tool": spec.name, "result": audit_result, "simulated": task.simulated},
                     )
                     read_executed = True
                     break
@@ -292,9 +350,16 @@ def start_task(
                     session,
                     task,
                     "task.waiting_for_input",
-                    {"message": task.summary or "Please clarify the request."},
+                    {
+                        "message": (
+                            "Email content was processed without storing it. "
+                            "Please clarify the request."
+                            if private_content_seen
+                            else task.summary or "Please clarify the request."
+                        )
+                    },
                 )
-                return task_snapshot(session, task)
+                return task_snapshot(session, task, settings, transient_summary=transient_summary)
 
         task.selected_tools = selected_names
         task.plan = [
@@ -305,19 +370,32 @@ def start_task(
             task.status = "failed"
             task.error_code = "agent_turn_limit"
             append_event(session, task, "task.failed", {"code": task.error_code})
-            return task_snapshot(session, task)
+            return task_snapshot(session, task, settings)
         if len(proposed_calls) != 1:
             raise ValueError("one_sensitive_action_per_approval")
 
         spec, arguments = proposed_calls[0]
         expires_at = utc_now() + timedelta(minutes=settings.approval_ttl_minutes)
         parameters = arguments.model_dump(mode="json")
-        digest = action_hash(actor.user_id, spec.name, parameters, expires_at)
+        sensitive_email = spec.name == "gmail_send_email"
+        digest = action_hash(
+            actor.user_id,
+            spec.name,
+            parameters,
+            expires_at,
+            secret=settings.oauth_token_encryption_key if sensitive_email else None,
+        )
+        encrypted_parameters = (
+            encrypt_tokens(settings.oauth_token_encryption_key, parameters)
+            if sensitive_email
+            else None
+        )
         approval = ApprovalRecord(
             task_id=task.id,
             user_id=actor.user_id,
             action_name=spec.name,
-            parameters=parameters,
+            parameters={"redacted": True} if sensitive_email else parameters,
+            encrypted_parameters=encrypted_parameters,
             action_hash=digest,
             idempotency_key=hashlib.sha256(f"{task.id}:{digest}".encode()).hexdigest(),
             status="pending",
@@ -337,7 +415,11 @@ def start_task(
             {
                 "approval_id": approval.id,
                 "action": spec.name,
-                "parameters": parameters,
+                **(
+                    {"contains_email_content": True}
+                    if sensitive_email
+                    else {"parameters": parameters}
+                ),
                 "expires_at": expires_at.isoformat(),
                 "simulated": spec.simulated,
             },
@@ -362,12 +444,17 @@ def start_task(
                 "calendar_availability_required",
                 "calendar_slot_unavailable",
                 "real_calendar_requires_live_planner",
+                "real_gmail_requires_live_planner",
             }
             else "invalid_tool_parameters"
         )
         task.status = "failed"
         task.error_code = code
         append_event(session, task, "task.failed", {"code": code})
+    except GmailProviderError as exc:
+        task.status = "failed"
+        task.error_code = str(exc) if str(exc).startswith("gmail_") else "gmail_integration_failed"
+        append_event(session, task, "task.failed", {"code": task.error_code})
     except CalendarProviderError:
         task.status = "failed"
         task.error_code = "calendar_integration_failed"
@@ -378,7 +465,7 @@ def start_task(
         task.error_code = code
         append_event(session, task, "task.failed", {"code": code})
         logger.warning("agent task failed", extra={"task_id": task.id, "error_code": code})
-    return task_snapshot(session, task)
+    return task_snapshot(session, task, settings)
 
 
 def decide_approval(
@@ -410,18 +497,28 @@ def decide_approval(
     if approval.decision_idempotency_key:
         if approval.decision_idempotency_key != decision_key or approval.decision != decision:
             raise HTTPException(409, detail={"code": "approval_already_decided"})
-        return task_snapshot(session, task)
+        return task_snapshot(session, task, settings)
     if approval.status != "pending":
         raise HTTPException(409, detail={"code": "approval_not_pending"})
     if _as_utc(approval.expires_at) <= utc_now():
         approval.status = "expired"
+        scrub_email_approval(approval)
         task.status = "failed"
         task.error_code = "approval_expired"
         append_event(session, task, "approval.expired", {"approval_id": approval.id})
         append_event(session, task, "task.failed", {"code": "approval_expired"})
         raise HTTPException(410, detail={"code": "approval_expired"})
+    action_parameters = approval_parameters(approval, settings)
     recomputed = action_hash(
-        approval.user_id, approval.action_name, approval.parameters, approval.expires_at
+        approval.user_id,
+        approval.action_name,
+        action_parameters,
+        approval.expires_at,
+        secret=(
+            settings.oauth_token_encryption_key
+            if approval.action_name == "gmail_send_email"
+            else None
+        ),
     )
     if not hmac_compare(recomputed, approval.action_hash):
         raise HTTPException(409, detail={"code": "approval_action_changed"})
@@ -433,8 +530,9 @@ def decide_approval(
     if decision == "reject":
         task.status = "rejected"
         append_event(session, task, "approval.rejected", {"approval_id": approval.id})
+        scrub_email_approval(approval)
         append_event(session, task, "task.rejected", {"status": "rejected"})
-        return task_snapshot(session, task)
+        return task_snapshot(session, task, settings)
 
     spec = registry.get(approval.action_name)
     required_event = session.scalar(
@@ -457,7 +555,7 @@ def decide_approval(
     if not spec.simulated and task.simulated:
         raise HTTPException(409, detail={"code": "integration_mode_changed"})
     try:
-        arguments = spec.input_model.model_validate(approval.parameters)
+        arguments = spec.input_model.model_validate(action_parameters)
     except ValidationError as exc:
         raise HTTPException(409, detail={"code": "approval_action_invalid"}) from exc
 
@@ -486,7 +584,21 @@ def decide_approval(
         result = spec.handler(arguments, context)
     except Exception as exc:
         task.status = "failed"
-        if isinstance(exc, CalendarProviderError) and str(exc) in {
+        if isinstance(exc, GmailProviderError):
+            task.error_code = (
+                "gmail_send_outcome_unknown"
+                if str(exc) in {"gmail_send_outcome_unknown", "gmail_send_verification_failed"}
+                else str(exc)
+                if str(exc).startswith("gmail_")
+                else "gmail_integration_failed"
+            )
+            if task.error_code == "gmail_send_outcome_unknown":
+                approval.expires_at = utc_now() + timedelta(
+                    hours=settings.gmail_reconciliation_retention_hours
+                )
+            else:
+                scrub_email_approval(approval)
+        elif isinstance(exc, CalendarProviderError) and str(exc) in {
             "calendar_creation_outcome_unknown",
             "calendar_verification_failed",
             "calendar_read_failed",
@@ -501,7 +613,7 @@ def decide_approval(
         logger.warning(
             "tool execution failed", extra={"task_id": task.id, "error_code": task.error_code}
         )
-        return task_snapshot(session, task)
+        return task_snapshot(session, task, settings)
 
     task.status = "verifying"
     append_event(session, task, "task.verifying", {"tool": spec.name})
@@ -512,22 +624,32 @@ def decide_approval(
         task.error_code = "result_verification_failed"
         task.result = {"simulated": task.simulated, "verified": False}
         append_event(session, task, "task.failed", {"code": task.error_code})
-        return task_snapshot(session, task)
+        return task_snapshot(session, task, settings)
     task.result = {
         "verified": True,
         "simulated": task.simulated,
         "tool": spec.name,
         "output": result,
     }
+    if spec.name == "gmail_send_email":
+        scrub_email_approval(approval)
     task.status = "completed"
     append_event(
         session,
         task,
         "tool.completed",
-        {"tool": spec.name, "result": result, "simulated": task.simulated},
+        {
+            "tool": spec.name,
+            "result": (
+                {key: value for key, value in result.items() if key not in {"message_id", "body"}}
+                if spec.name == "gmail_send_email"
+                else result
+            ),
+            "simulated": task.simulated,
+        },
     )
     append_event(session, task, "task.completed", task.result)
-    return task_snapshot(session, task)
+    return task_snapshot(session, task, settings)
 
 
 def hmac_compare(left: str, right: str) -> bool:

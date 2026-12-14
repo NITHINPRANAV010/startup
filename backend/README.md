@@ -1,6 +1,6 @@
 # FastAPI backend
 
-Central API and agent boundary for the Flutter clients. The backend owns task state, permissions, approvals, tool selection, execution, verification, and persisted events. Current tools are simulated; no external Calendar, email, reminder, or device service is connected.
+Central API and agent boundary for the Flutter clients. The backend owns task state, permissions, approvals, tool selection, execution, verification, and persisted events. Google Calendar is connected when authorized. Gmail has a separate OAuth adapter; live account authorization requires local Google Cloud setup, while email-content transfer to Gemini remains off by default.
 
 ## Local setup (Windows PowerShell)
 
@@ -24,7 +24,7 @@ The health endpoint is `http://localhost:8000/health`; OpenAPI is at `http://loc
 
 For the Flutter Web preview, keep the configured origin in `CORS_ORIGINS`; `.env.example` includes `http://localhost:5217`.
 
-See [Milestone 4A setup](../docs/MILESTONE4A_SETUP.md) for Gemini/Supabase configuration, token cost rate settings, and PostgreSQL RLS details.
+See [Milestone 4A setup](../docs/MILESTONE4A_SETUP.md) for Gemini/Supabase configuration and PostgreSQL RLS details. See [Milestone 5A setup](../docs/MILESTONE5A_SETUP.md) for the separate Gmail OAuth client, synthetic-message gates, approval-bound send flow, and Google policy requirements. Gmail message payloads are encrypted only while approval is pending or an uncertain send is being reconciled, then erased by a bounded cleanup worker.
 
 ## Tests and lint
 

@@ -85,7 +85,10 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     return _load();
   }
 
-  Future<AgentWorkspaceState> _load({TaskSnapshot? current}) async {
+  Future<AgentWorkspaceState> _load({
+    TaskSnapshot? current,
+    bool preserveResponseSummary = false,
+  }) async {
     try {
       final health = await _api.health();
       final online = health['status'] == 'ok';
@@ -104,7 +107,11 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       final tasks = await _api.getTasks();
       final approvals = await _api.getApprovals();
       final events = await _api.getEvents();
-      final selected = current == null ? null : await _api.getTask(current.id);
+      final fetched = current == null ? null : await _api.getTask(current.id);
+      final selected =
+          preserveResponseSummary && current?.summary != null && fetched != null
+          ? fetched.copyWith(summary: current!.summary)
+          : fetched;
       return AgentWorkspaceState(
         backendOnline: online,
         authReady: true,
@@ -165,7 +172,10 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       final task = await _api.submitCommand(
         CommandRequest(command: command, requestId: createRequestId()),
       );
-      final refreshed = await _load(current: task);
+      final refreshed = await _load(
+        current: task,
+        preserveResponseSummary: true,
+      );
       state = AsyncData(refreshed);
       unawaited(_subscribe(task.id, task.sequence));
     } on DioException catch (error) {
@@ -206,6 +216,23 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
           message: error.response == null
               ? 'The approval response was interrupted. Check task history and Google Calendar before retrying.'
               : _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
+  Future<void> reconcileGmailSend(String taskId) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    state = AsyncData(previous.copyWith(refreshing: true, clearMessage: true));
+    try {
+      final task = await _api.reconcileGmailSend(taskId);
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          refreshing: false,
+          message: _apiMessage(error, error.response?.statusCode),
         ),
       );
     }
@@ -279,6 +306,13 @@ String _apiMessage(DioException error, int? statusCode) {
     'tool_permission_required' =>
       'This account does not have the required permission.',
     'integration_failed' => 'The integration failed. Check its connection and activity before retrying.',
+    'gmail_reconciliation_not_available' =>
+      'This send does not have an uncertain outcome to check.',
+    'gmail_send_outcome_unknown' => 'Gmail did not confirm whether the message was sent. Check its status before any retry.',
+    'gmail_reconnect_required' =>
+      'Reconnect Gmail before asking Aster to use it.',
+    'gmail_permission_missing' =>
+      'The Gmail account has not granted the required permission.',
     _ =>
       error.response == null
           ? 'Could not reach the backend. Check that it is running.'

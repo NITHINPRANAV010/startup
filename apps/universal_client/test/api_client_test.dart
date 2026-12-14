@@ -118,6 +118,59 @@ void main() {
     );
   });
 
+  test(
+    'Gmail status, consent, and authorization contracts are typed and trusted',
+    () async {
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              requests.add(options);
+              final data = options.path.endsWith('/status')
+                  ? {
+                      'connected': true,
+                      'granted_scopes': ['gmail.readonly', 'gmail.send'],
+                      'authorization_configured': true,
+                      'access_consent': true,
+                      'ai_processing_consent': true,
+                      'ai_processing_enabled': true,
+                      'content_processing_available': true,
+                      'synthetic_test_only': true,
+                      'synthetic_test_label': 'ASTER_SYNTHETIC_TEST',
+                      'synthetic_test_marker': 'ASTER_SYNTHETIC_TEST',
+                    }
+                  : options.path.endsWith('/authorize')
+                  ? {
+                      'authorization_url': 'https://accounts.google.com/o/oauth2/v2/auth?state=test',
+                    }
+                  : {'access_consent': true, 'ai_processing_consent': false};
+              handler.resolve(
+                Response<dynamic>(requestOptions: options, data: data),
+              );
+            },
+          ),
+        );
+      final api = ApiClient(dio: dio);
+
+      final status = await api.googleGmailStatus();
+      final authorization = await api.beginGoogleGmailAuthorization();
+      await api.setGmailConsent(access: true, aiProcessing: false);
+      await api.disconnectGoogleGmail();
+
+      expect(status.connected, isTrue);
+      expect(status.scopes, ['gmail.readonly', 'gmail.send']);
+      expect(status.accessConsent, isTrue);
+      expect(status.aiProcessingConsent, isTrue);
+      expect(status.syntheticTestLabel, 'ASTER_SYNTHETIC_TEST');
+      expect(status.syntheticTestMarker, 'ASTER_SYNTHETIC_TEST');
+      expect(authorization.host, 'accounts.google.com');
+      expect(requests[0].path, '/api/v1/integrations/gmail/status');
+      expect(requests[2].data, {'access': true, 'ai_processing': false});
+      expect(requests[3].path, '/api/v1/integrations/gmail/disconnect');
+    },
+  );
+
   test('creates ticket-authenticated websocket URI with sequence cursor', () {
     final api = ApiClient(
       dio: Dio(BaseOptions(baseUrl: 'https://api.example.test')),

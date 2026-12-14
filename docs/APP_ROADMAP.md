@@ -41,11 +41,30 @@ Keep work milestone-based and verify each milestone before expanding scope.
 - Fetch the created event from Google Calendar to verify it, persist the result, and deliver ordered task events.
 - Test mock and real paths separately. If credentials or provider authorization block real execution, report the blocker and do not call the integration complete.
 
-## 5. Stabilize prioritized targets
+## 5A. Gmail integration — implementation complete; live verification pending
+
+- Separate Gmail OAuth client and scopes; encrypted token storage, refresh, revocation, and disconnect.
+- Search/read tools are dynamically registered only with connection, scopes, user access consent, and a separate AI-content consent. Synthetic mode requires both the test label and in-message marker.
+- Send approval shows the exact recipients, subject, body, and attachments; writes require approval, use deterministic operation IDs, verify by Gmail readback, and never retry an uncertain send.
+- Email content is not persisted in normal task history. Pending send content is encrypted and removed after resolution or its bounded expiry. Attachments are blocked until supported.
+- Automated test coverage is complete. Manual OAuth authorization and real provider verification remain pending local Google Cloud configuration. See [Milestone 5A setup](MILESTONE5A_SETUP.md).
+- Do not send real email-content to the current unpaid Gemini API; Workspace/Gemini policy and any required restricted-scope assessment must be reviewed before production.
+
+## 5B. Persistent reminders — not started
+
+- Build PostgreSQL-backed one-time and recurring reminders, timezone-aware recurrence, modify/cancel, restart recovery, missed-reminder handling, and duplicate prevention.
+- Add a separate durable worker entry point and in-app notifications. Do not claim native push delivery without verified platform configuration.
+- Keep reminders inside Aster unless the user explicitly asks for a Calendar event.
+
+## 5C. Persistent automation — not started
+
+- Add user-defined scheduled workflows with previews, pause/resume/cancel, execution history, bounded retries, failure recovery, usage limits, and approval enforcement.
+- Cross-service reads may run within user consent; consequential external writes always require explicit approval.
+- No unrestricted autonomous email sending.
+
+## 6. Stabilize prioritized targets
 
 - Build/test Android, Windows ARM64, and Web. Check responsive layouts, reconnect/resync behavior, session expiry, and action failure paths.
 - Add platform services only when the core task flow is reliable and each dependency passes compatibility checks.
 
-## 6. Expand only after the slice works
-
-Add Gmail, reminders, smart-home tools, broader memory, and later platform polish based on evaluation and user need. Keep wearable hardware outside this milestone; do not add microservices, multi-agent orchestration, or vector storage without evidence.
+Wearable hardware remains outside the current milestone. Do not add microservices, multi-agent orchestration, or vector storage without evidence.

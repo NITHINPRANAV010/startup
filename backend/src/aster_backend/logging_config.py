@@ -32,4 +32,8 @@ def configure_logging() -> None:
 
 class OAuthCallbackAccessFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return "/api/v1/integrations/google/callback" not in record.getMessage()
+        message = record.getMessage()
+        return (
+            "/api/v1/integrations/google/callback" not in message
+            and "/api/v1/integrations/gmail/callback" not in message
+        )

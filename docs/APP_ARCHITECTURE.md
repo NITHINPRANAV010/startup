@@ -18,7 +18,10 @@ flowchart LR
   APPROVAL -->|approval required| C
   C -->|decision for exact action| API
   API --> CAL[Registered Calendar adapter]
+  API --> GMAIL[Separate Gmail adapter]
   CAL --> VERIFY[Verify adapter result]
+  GMAIL --> VERIFY
+  GMAIL -->|backend OAuth token| GOOGLEMAIL[Google Gmail API]
   VERIFY --> TASK
   TASK -->|ordered task events / snapshot| C
 ```
@@ -33,7 +36,7 @@ The Flutter client is initialized at `apps/universal_client/` with the official 
 - `features/assistant`, `tasks`, `approvals`, `integrations`, `activity`: presentation and application state for the MVP.
 - `platform/`: interfaces and platform adapters for storage, voice, notifications, and later Bluetooth.
 
-The current Flutter shell connects command entry, task history, approvals, cancellation, activity, preferences, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; the development token is accepted only in development/test and is not a Supabase sign-in fallback. Structured execution components display backend-reported state. No Google Calendar, email, reminder, or device action is a real integration yet.
+The current Flutter shell connects command entry, task history, approvals, cancellation, activity, preferences, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; the development token is accepted only in development/test and is not a Supabase sign-in fallback. Structured execution components display backend-reported state. Google Calendar is real when connected. Gmail has independent OAuth/consent controls and approval previews; automated provider tests pass, but live Gmail authorization and provider behavior still require manual test-account verification. Reminders and device actions remain outside the current implementation.
 
 Add domain/data separation where it clarifies real workflows; avoid empty layers and speculative modules.
 
@@ -48,10 +51,10 @@ Keep one deployable FastAPI service with clear internal modules: API/auth, task 
 3. The backend records the simulated availability result and only accepts an event proposal that matches one of those persisted slots.
 4. The backend stores the exact event action and requests approval; the client renders its parameters and simulated status.
 5. On approval, the backend rechecks identity, action hash, expiry, permissions, and idempotency before invoking the registered adapter.
-6. The adapter result is verified, persisted, and published as ordered task events. The current adapter is simulated and writes nothing to Google Calendar.
+6. The adapter result is verified, persisted, and published as ordered task events. The real adapter is used only for a connected account; otherwise the explicitly labeled development simulation may be used.
 7. All signed-in clients can resynchronize to the authoritative task snapshot.
 
-Mock adapters are permitted for automated tests and UI development, but must be visibly labeled. A mock adapter result may be internally checked for consistency, but it never counts as a verified external Calendar action.
+Mock adapters are permitted for automated tests and UI development, but must be visibly labeled. A mock adapter result may be internally checked for consistency, but it never counts as a verified external action. Gmail message contents remain untrusted prompt data, real-content transfer is fail-closed, and the exact send details are approval-bound.
 
 ## Structured responses and task state
 

@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -29,7 +29,17 @@ class Settings(BaseSettings):
     google_oauth_client_id: str | None = None
     google_oauth_client_secret: str | None = None
     google_oauth_redirect_uri: str | None = None
+    google_gmail_oauth_client_id: str | None = None
+    google_gmail_oauth_client_secret: str | None = None
+    google_gmail_oauth_redirect_uri: str | None = None
     oauth_token_encryption_key: str | None = None
+    gmail_content_to_gemini_enabled: bool = False
+    gmail_synthetic_test_only: bool = True
+    gmail_synthetic_test_label: str = "ASTER_SYNTHETIC_TEST"
+    gmail_synthetic_test_marker: str = "ASTER_SYNTHETIC_TEST"
+    gmail_restricted_data_policy_confirmed: bool = False
+    gmail_allow_real_content_to_gemini: bool = False
+    gmail_reconciliation_retention_hours: int = Field(default=24, ge=1, le=168)
     max_agent_turns: int = 4
     max_command_length: int = 4000
     approval_ttl_minutes: int = 15

@@ -12,11 +12,11 @@ A cross-platform personal assistant that turns user intent into planned, permiss
 
 ## Current implementation
 
-Milestone 4A established live Gemini planning, Supabase sign-in, PostgreSQL persistence, and a verified simulated Calendar workflow. Milestone 4B adds the backend-owned Google Calendar connection and real Calendar adapter. The configured account completed an approved event workflow, and the event was read back from Google and matched to the persisted approval and task history. Other tools remain simulated.
+Milestone 4A established live Gemini planning, Supabase sign-in, PostgreSQL persistence, and a verified simulated Calendar workflow. Milestone 4B adds the backend-owned Google Calendar connection and real Calendar adapter. The configured account completed an approved event workflow, and the event was read back from Google and matched to persisted task history.
 
-See [Milestone 4B verification](docs/MILESTONE4B_VERIFICATION.md) for acceptance evidence and remaining platform checks, and [Google Calendar setup](docs/MILESTONE4B_SETUP.md) for configuration.
+Milestone 5A implements a separate Gmail OAuth connection, encrypted server-side tokens, label/marker-restricted synthetic reading, Gemini consent gates, exact send previews, approval-bound sends, and no-resend reconciliation. Automated tests pass; live Gmail authorization and provider behavior still require local Google Cloud configuration and manual test-account authorization. Real email-content transfer to the current unpaid Gemini service remains disabled. See [Milestone 5A setup and verification](docs/MILESTONE5A_SETUP.md).
 
-The backend persists tasks, approvals, ordered events, and encrypted Google tokens. A Calendar write requires approval and Google readback verification. See [API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [Google Calendar setup](docs/MILESTONE4B_SETUP.md).
+The backend persists tasks, approvals, ordered events, and encrypted Google tokens. Calendar writes require approval and Google readback verification. Gmail send proposals require approval and are verified through Gmail readback; message bodies are not written into task history. See [API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [Google Calendar setup](docs/MILESTONE4B_SETUP.md).
 
 ## Run locally
 
@@ -49,4 +49,4 @@ flutter build web --no-pub
 
 See [cross-platform status](docs/CROSS_PLATFORM.md) for native platform prerequisites and current blockers. Never commit `.env` files, tokens, provider keys, or OAuth credentials.
 
-For Milestone 3 checks, see [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md). For Milestone 4A setup and credential instructions, see [Milestone 4A setup](docs/MILESTONE4A_SETUP.md).
+For prior milestone evidence see [Milestone 4B verification](docs/MILESTONE4B_VERIFICATION.md), [Milestone 4A setup](docs/MILESTONE4A_SETUP.md), and [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md). Gmail configuration and compliance boundaries are in [Milestone 5A setup](docs/MILESTONE5A_SETUP.md). Milestones 5B and 5C have not started.

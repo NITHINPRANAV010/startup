@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -11,13 +12,58 @@ from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
 from aster_backend.config import Settings, get_settings
 from aster_backend.db import create_database_engine, run_migrations
+from aster_backend.google_oauth_api import gmail_router
 from aster_backend.google_oauth_api import router as google_oauth_router
 from aster_backend.logging_config import configure_logging
-from aster_backend.models import TaskRecord
+from aster_backend.models import ApprovalRecord, TaskRecord, utc_now
 from aster_backend.orchestrator import append_event
 from aster_backend.tools import build_tool_registry
 
 logger = logging.getLogger(__name__)
+
+
+def scrub_expired_gmail_payloads(session_factory) -> int:
+    """Erase encrypted email payloads after their approval/reconciliation window."""
+    with session_factory() as session:
+        session.info["is_admin"] = True
+        expired = session.scalars(
+            select(ApprovalRecord)
+            .where(
+                ApprovalRecord.action_name == "gmail_send_email",
+                ApprovalRecord.encrypted_parameters.is_not(None),
+                ApprovalRecord.expires_at <= utc_now(),
+                ApprovalRecord.status.in_(["pending", "approved"]),
+            )
+            .with_for_update(skip_locked=True)
+        ).all()
+        count = 0
+        for approval in expired:
+            was_pending = approval.status == "pending"
+            approval.parameters = {"redacted": True}
+            approval.encrypted_parameters = None
+            if was_pending:
+                approval.status = "expired"
+                task = session.get(TaskRecord, approval.task_id)
+                if task and task.status == "waiting_for_approval":
+                    task.status = "failed"
+                    task.error_code = "approval_expired"
+                    append_event(session, task, "approval.expired", {"approval_id": approval.id})
+                    append_event(session, task, "task.failed", {"code": "approval_expired"})
+            count += 1
+        session.commit()
+        return count
+
+
+async def _gmail_payload_cleanup_loop(session_factory) -> None:
+    try:
+        while True:
+            try:
+                await asyncio.to_thread(scrub_expired_gmail_payloads, session_factory)
+            except Exception:
+                logger.warning("expired Gmail approval cleanup failed; will retry")
+            await asyncio.sleep(60)
+    except asyncio.CancelledError:
+        raise
 
 
 class UnavailableAgentModel:
@@ -49,6 +95,7 @@ def create_app(
                 "Live Gemini mode requires PostgreSQL; SQLite is limited to mock/test mode"
             )
         run_migrations(engine)
+        await asyncio.to_thread(scrub_expired_gmail_payloads, session_factory)
         if settings.llm_provider == "gemini":
             if getattr(model, "mode", "unavailable") != "live":
                 raise RuntimeError("Gemini is selected but GEMINI_API_KEY is not configured")
@@ -77,8 +124,16 @@ def create_app(
                         "message": "Backend restarted mid-task; no automatic retry was attempted.",
                     },
                 )
-        yield
-        engine.dispose()
+        payload_cleaner = asyncio.create_task(_gmail_payload_cleanup_loop(session_factory))
+        try:
+            yield
+        finally:
+            payload_cleaner.cancel()
+            try:
+                await payload_cleaner
+            except asyncio.CancelledError:
+                pass
+            engine.dispose()
 
     app = FastAPI(
         title="Aster Agent API",
@@ -102,7 +157,10 @@ def create_app(
     async def request_logging(request: Request, call_next):
         started = time.monotonic()
         response = await call_next(request)
-        if request.url.path == "/api/v1/integrations/google/callback":
+        if request.url.path in {
+            "/api/v1/integrations/google/callback",
+            "/api/v1/integrations/gmail/callback",
+        }:
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["Content-Security-Policy"] = (
@@ -117,6 +175,7 @@ def create_app(
 
     app.include_router(router)
     app.include_router(google_oauth_router)
+    app.include_router(gmail_router)
     return app
 
 

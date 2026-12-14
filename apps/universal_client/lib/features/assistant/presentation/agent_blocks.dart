@@ -332,7 +332,13 @@ class ApprovalRequestCard extends StatelessWidget {
                 ],
               ),
             ),
-            DemoBadge(label: simulated ? 'SIMULATED' : 'BACKEND ACTION'),
+            DemoBadge(
+              label: simulated
+                  ? 'SIMULATED'
+                  : action == 'gmail_send_email'
+                  ? 'REAL GMAIL'
+                  : 'BACKEND ACTION',
+            ),
             const SizedBox(width: 7),
             const StatusPill(label: 'Pending', color: AppTokens.amber),
           ],
@@ -343,15 +349,18 @@ class ApprovalRequestCard extends StatelessWidget {
             'Calendar: your connected primary Google Calendar',
             style: Theme.of(context).textTheme.bodySmall,
           ),
-        ...parameters.entries.map(
-          (entry) => Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Text(
-              '${entry.key.replaceAll('_', ' ')}: ${entry.value}',
-              style: Theme.of(context).textTheme.bodySmall,
+        if (action == 'gmail_send_email')
+          _EmailApprovalDetails(parameters: parameters)
+        else
+          ...parameters.entries.map(
+            (entry) => Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '${entry.key.replaceAll('_', ' ')}: ${entry.value}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ),
-        ),
         const SizedBox(height: 5),
         Text(
           '$action · expires ${expiresAt.toLocal()}',
@@ -375,7 +384,11 @@ class ApprovalRequestCard extends StatelessWidget {
               onPressed: busy ? null : () => onDecision(true),
               icon: const Icon(Icons.check, size: 17),
               label: Text(
-                simulated ? 'Approve simulated action' : 'Approve action',
+                simulated
+                    ? 'Approve simulated action'
+                    : action == 'gmail_send_email'
+                    ? 'Approve and send email'
+                    : 'Approve action',
               ),
             ),
             OutlinedButton(
@@ -387,6 +400,80 @@ class ApprovalRequestCard extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _EmailApprovalDetails extends StatelessWidget {
+  const _EmailApprovalDetails({required this.parameters});
+
+  final Map<String, Object?> parameters;
+
+  @override
+  Widget build(BuildContext context) {
+    final to = (parameters['to'] as List<Object?>? ?? const [])
+        .whereType<String>();
+    final cc = (parameters['cc'] as List<Object?>? ?? const [])
+        .whereType<String>();
+    final bcc = (parameters['bcc'] as List<Object?>? ?? const [])
+        .whereType<String>();
+    final attachments =
+        (parameters['attachments'] as List<Object?>? ?? const [])
+            .whereType<String>();
+    final body = parameters['body'] as String? ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _emailField(
+          context,
+          'To',
+          to.isEmpty ? 'Missing recipient' : to.join(', '),
+        ),
+        if (cc.isNotEmpty) _emailField(context, 'Cc', cc.join(', ')),
+        if (bcc.isNotEmpty) _emailField(context, 'Bcc', bcc.join(', ')),
+        _emailField(context, 'Subject', parameters['subject'] as String? ?? ''),
+        const SizedBox(height: 5),
+        Text('Message body', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 5),
+        Container(
+          width: double.infinity,
+          constraints: const BoxConstraints(maxHeight: 280),
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SingleChildScrollView(
+            child: SelectableText(
+              body,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ),
+        const SizedBox(height: 7),
+        _emailField(
+          context,
+          'Attachments',
+          attachments.isEmpty ? 'None' : attachments.join(', '),
+        ),
+      ],
+    );
+  }
+
+  Widget _emailField(BuildContext context, String label, String value) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: RichText(
+          text: TextSpan(
+            style: Theme.of(context).textTheme.bodySmall,
+            children: [
+              TextSpan(
+                text: '$label: ',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              TextSpan(text: value),
+            ],
+          ),
+        ),
+      );
 }
 
 class ExecutionResultCard extends StatelessWidget {

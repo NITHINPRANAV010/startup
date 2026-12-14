@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:universal_agentic_ai/app/aster_app.dart';
 import 'package:universal_agentic_ai/core/network/agent_workspace.dart';
+import 'package:universal_agentic_ai/features/assistant/presentation/agent_blocks.dart';
+import 'package:universal_agentic_ai/features/integrations/presentation/integrations_page.dart';
 
 class _TestWorkspaceController extends AgentWorkspaceController {
   @override
@@ -22,6 +24,103 @@ Widget _testApp() => ProviderScope(
 );
 
 void main() {
+  testWidgets(
+    'Gmail integration clearly states consent and synthetic-only use',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(home: Scaffold(body: IntegrationsPage())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Gmail'), findsOneWidget);
+      expect(
+        find.text('Allow Aster to access this Gmail account'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Gmail access is separate from Google Calendar'),
+        findsOneWidget,
+      );
+      expect(find.text('Connect Gmail'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Gmail approval preview shows exact email before send', (
+    tester,
+  ) async {
+    var approved = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ApprovalRequestCard(
+            action: 'gmail_send_email',
+            parameters: const {
+              'to': ['recipient@example.test'],
+              'cc': ['copy@example.test'],
+              'bcc': [],
+              'subject': 'Aster test subject',
+              'body': 'Exact approved body',
+              'attachments': [],
+            },
+            expiresAt: DateTime.utc(2026, 12, 14, 12),
+            simulated: false,
+            onDecision: (value) => approved = value,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('REAL GMAIL'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('recipient@example.test'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('copy@example.test'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('Aster test subject'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(SelectableText), findsOneWidget);
+    expect(
+      find.text('Exact approved body', skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText &&
+            widget.text.toPlainText().contains('Attachments: None'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Approve and send email'), findsOneWidget);
+    expect(approved, isFalse);
+    await tester.tap(find.text('Approve and send email'));
+    expect(approved, isTrue);
+  });
+
   testWidgets('assistant renders a clearly labeled sample workflow', (
     tester,
   ) async {

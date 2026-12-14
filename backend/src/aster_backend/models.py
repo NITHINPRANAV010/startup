@@ -67,6 +67,7 @@ class ApprovalRecord(Base):
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     action_name: Mapped[str] = mapped_column(String(100), nullable=False)
     parameters: Mapped[dict] = mapped_column(JSON, nullable=False)
+    encrypted_parameters: Mapped[bytes | None] = mapped_column(LargeBinary)
     action_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
@@ -115,12 +116,24 @@ class GoogleOAuthStateRecord(Base):
 
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    integration: Mapped[str] = mapped_column(String(24), nullable=False, default="calendar")
     encrypted_verifier: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class GoogleCalendarConnectionRecord(Base):
     __tablename__ = "google_calendar_connections"
+
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    encrypted_tokens: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    granted_scopes: Mapped[list] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class GoogleGmailConnectionRecord(Base):
+    __tablename__ = "google_gmail_connections"
 
     user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     encrypted_tokens: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

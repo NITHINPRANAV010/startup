@@ -233,6 +233,25 @@ class TaskSnapshot {
     );
   }
 
+  TaskSnapshot copyWith({String? summary}) => TaskSnapshot(
+    id: id,
+    command: command,
+    status: status,
+    sequence: sequence,
+    steps: steps,
+    summary: summary ?? this.summary,
+    selectedTools: selectedTools,
+    result: result,
+    errorCode: errorCode,
+    simulated: simulated,
+    inputTokens: inputTokens,
+    outputTokens: outputTokens,
+    estimatedCostUsd: estimatedCostUsd,
+    approval: approval,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  );
+
   Map<String, Object?> toJson() => {
     'task_id': id,
     'command': command,

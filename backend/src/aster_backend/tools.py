@@ -67,10 +67,64 @@ class CalendarEventInput(ToolInput):
         return self
 
 
+class GmailSearchInput(ToolInput):
+    query: str = Field(min_length=1, max_length=300)
+    max_results: int = Field(default=5, ge=1, le=10)
+
+    @field_validator("query")
+    @classmethod
+    def clean_query(cls, value: str) -> str:
+        if any(ord(char) < 32 for char in value):
+            raise ValueError("Invalid Gmail query")
+        return value.strip()
+
+
+class GmailReadThreadInput(ToolInput):
+    thread_id: str = Field(min_length=1, max_length=255)
+
+    @field_validator("thread_id")
+    @classmethod
+    def safe_thread_id(cls, value: str) -> str:
+        if not value or any(
+            char not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+            for char in value
+        ):
+            raise ValueError("Invalid Gmail thread id")
+        return value
+
+
 class EmailDraftInput(ToolInput):
     to: list[str] = Field(min_length=1, max_length=20)
+    cc: list[str] = Field(default_factory=list, max_length=20)
+    bcc: list[str] = Field(default_factory=list, max_length=20)
     subject: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=12000)
+    # Aster does not upload or store files yet. Non-empty lists are rejected by the real adapter.
+    attachments: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("to", "cc", "bcc")
+    @classmethod
+    def validate_addresses(cls, values: list[str]) -> list[str]:
+        import re
+
+        pattern = re.compile(r"^[^\s<>@,;]+@[^\s<>@,;]+$")
+        if any(not pattern.fullmatch(value) or "\r" in value or "\n" in value for value in values):
+            raise ValueError("Invalid email address")
+        return values
+
+    @field_validator("attachments")
+    @classmethod
+    def attachments_not_supported(cls, values: list[str]) -> list[str]:
+        if values:
+            raise ValueError("Email attachments are not supported yet")
+        return values
+
+    @field_validator("subject", "body")
+    @classmethod
+    def reject_header_injection(cls, value: str, info) -> str:
+        if info.field_name == "subject" and ("\r" in value or "\n" in value):
+            raise ValueError("Invalid email subject")
+        return value
 
 
 class ReminderInput(ToolInput):
@@ -121,6 +175,8 @@ class ToolSpec:
     requires_approval: bool
     handler: Callable[[ToolInput, ToolContext], dict[str, Any]]
     verifier: Callable[[ToolInput, dict[str, Any], ToolContext], bool]
+    audit_result: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    contains_user_content: bool = False
     timeout_seconds: int = 10
     max_attempts: int = 1
     simulated: bool = True

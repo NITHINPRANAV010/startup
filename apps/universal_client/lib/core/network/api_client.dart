@@ -71,6 +71,40 @@ class ApiClient {
     await _dio.post('/api/v1/integrations/google/disconnect');
   }
 
+  Future<GmailStatus> googleGmailStatus() async => GmailStatus.fromJson(
+    _object(await _dio.get('/api/v1/integrations/gmail/status')),
+  );
+
+  Future<void> setGmailConsent({
+    required bool access,
+    required bool aiProcessing,
+  }) async {
+    await _dio.post(
+      '/api/v1/integrations/gmail/consent',
+      data: {'access': access, 'ai_processing': aiProcessing},
+    );
+  }
+
+  Future<Uri> beginGoogleGmailAuthorization() async {
+    final result = _object(
+      await _dio.post('/api/v1/integrations/gmail/authorize'),
+    );
+    final uri = Uri.parse(result['authorization_url'] as String);
+    if (uri.scheme != 'https' || uri.host != 'accounts.google.com') {
+      throw const FormatException('Invalid authorization endpoint');
+    }
+    return uri;
+  }
+
+  Future<void> disconnectGoogleGmail() async {
+    await _dio.post('/api/v1/integrations/gmail/disconnect');
+  }
+
+  Future<TaskSnapshot> reconcileGmailSend(String taskId) async =>
+      TaskSnapshot.fromJson(
+        _object(await _dio.post('/api/v1/tasks/$taskId/gmail/reconcile')),
+      );
+
   Future<String> getThemePreference() async =>
       (_object(await _dio.get('/api/v1/preferences'))['theme'] as String?) ??
       'system';
@@ -195,4 +229,45 @@ class GoogleCalendarStatus {
             .whereType<String>()
             .toList(),
       );
+}
+
+class GmailStatus {
+  const GmailStatus({
+    required this.connected,
+    required this.scopes,
+    required this.authorizationConfigured,
+    required this.accessConsent,
+    required this.aiProcessingEnabled,
+    required this.aiProcessingConsent,
+    required this.contentProcessingAvailable,
+    required this.syntheticTestOnly,
+    this.syntheticTestLabel,
+    this.syntheticTestMarker,
+  });
+
+  final bool connected;
+  final List<String> scopes;
+  final bool authorizationConfigured;
+  final bool accessConsent;
+  final bool aiProcessingEnabled;
+  final bool aiProcessingConsent;
+  final bool contentProcessingAvailable;
+  final bool syntheticTestOnly;
+  final String? syntheticTestLabel;
+  final String? syntheticTestMarker;
+
+  factory GmailStatus.fromJson(Map<String, Object?> json) => GmailStatus(
+    connected: json['connected'] == true,
+    scopes: (json['granted_scopes'] as List<Object?>? ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    authorizationConfigured: json['authorization_configured'] == true,
+    accessConsent: json['access_consent'] == true,
+    aiProcessingEnabled: json['ai_processing_enabled'] == true,
+    aiProcessingConsent: json['ai_processing_consent'] == true,
+    contentProcessingAvailable: json['content_processing_available'] == true,
+    syntheticTestOnly: json['synthetic_test_only'] == true,
+    syntheticTestLabel: json['synthetic_test_label'] as String?,
+    syntheticTestMarker: json['synthetic_test_marker'] as String?,
+  );
 }

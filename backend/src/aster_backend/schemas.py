@@ -88,3 +88,9 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
     llm_provider: str
     ai_mode: Literal["live", "mock", "unavailable"]
+
+
+class GmailConsentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access: bool
+    ai_processing: bool = False

@@ -34,9 +34,14 @@ def decrypt_tokens(key: str, ciphertext: bytes) -> dict[str, Any]:
     return value
 
 
-def require_scopes(scopes: set[str] | frozenset[str]) -> None:
-    if not REQUIRED_SCOPES.issubset(scopes):
-        raise CalendarProviderError("calendar_scope_missing")
+def require_scopes(
+    scopes: set[str] | frozenset[str],
+    required: set[str] | frozenset[str] = REQUIRED_SCOPES,
+    *,
+    error_code: str = "calendar_scope_missing",
+) -> None:
+    if not required.issubset(scopes):
+        raise CalendarProviderError(error_code)
 
 
 def interval_available(start: datetime, end: datetime, busy: list[dict[str, str]]) -> bool:
@@ -129,7 +134,12 @@ class GoogleOAuthClient:
         self._redirect_uri = redirect_uri
         self._client = client or httpx.Client(timeout=15)
 
-    def authorization_url(self, state: str, code_challenge: str) -> str:
+    def authorization_url(
+        self,
+        state: str,
+        code_challenge: str,
+        scopes: set[str] | frozenset[str] = REQUIRED_SCOPES,
+    ) -> str:
         from urllib.parse import urlencode
 
         if not state or not code_challenge:
@@ -138,7 +148,7 @@ class GoogleOAuthClient:
             "client_id": self._client_id,
             "redirect_uri": self._redirect_uri,
             "response_type": "code",
-            "scope": " ".join(sorted(REQUIRED_SCOPES)),
+            "scope": " ".join(sorted(scopes)),
             "access_type": "offline",
             "prompt": "consent",
             "state": state,

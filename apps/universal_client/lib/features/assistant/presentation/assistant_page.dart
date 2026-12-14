@@ -394,9 +394,9 @@ class _TaskWorkflow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final event = task.approval == null
-        ? null
-        : CalendarEventPreview.fromAction(task.approval!.parameters);
+    final event = task.approval?.action == 'calendar_create_event'
+        ? CalendarEventPreview.fromAction(task.approval!.parameters)
+        : null;
     return Column(
       children: [
         SurfaceCard(
@@ -485,7 +485,9 @@ class _TaskWorkflow extends ConsumerWidget {
               if (task.errorCode != null) ...[
                 const SizedBox(height: 10),
                 RecoveryStateCard(
-                  message: task.errorCode == 'tool_permission_required'
+                  message: task.errorCode == 'gmail_send_outcome_unknown'
+                      ? 'Gmail did not confirm whether the message was sent. Check the send status before considering another attempt. Aster will never resend it automatically.'
+                      : task.errorCode == 'tool_permission_required'
                       ? 'This action needs a permission or integration that is not enabled for your account. No action was run.'
                       : task.errorCode == 'execution_outcome_unknown'
                       ? 'The Calendar result could not be confirmed. Check Google Calendar and task activity before retrying.'
@@ -495,6 +497,19 @@ class _TaskWorkflow extends ConsumerWidget {
                       ? 'Google Calendar could not be checked. Review your connection and permissions, then retry.'
                       : 'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
                 ),
+                if (task.errorCode == 'gmail_send_outcome_unknown')
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: approvalBusy
+                          ? null
+                          : () => ref
+                                .read(agentWorkspaceProvider.notifier)
+                                .reconcileGmailSend(task.id),
+                      icon: const Icon(Icons.sync_rounded, size: 17),
+                      label: const Text('Check Gmail send status'),
+                    ),
+                  ),
               ],
               if (!{
                 'completed',
@@ -535,9 +550,9 @@ class _ExecutionContextPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final event = task.approval == null
-        ? null
-        : CalendarEventPreview.fromAction(task.approval!.parameters);
+    final event = task.approval?.action == 'calendar_create_event'
+        ? CalendarEventPreview.fromAction(task.approval!.parameters)
+        : null;
     return Container(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
