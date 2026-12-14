@@ -80,3 +80,45 @@ def test_google_freebusy_success_and_calendar_errors():
         GoogleCalendarClient("sample-token", client=invalid).free_busy(
             start, start + timedelta(minutes=30)
         )
+
+
+def test_oauth_pkce_and_token_exchange_without_secret_leaks():
+    from urllib.parse import parse_qs, urlsplit
+
+    from aster_backend.google_calendar import GoogleOAuthClient, new_pkce_pair
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"access_token": "fake-access"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    oauth = GoogleOAuthClient(
+        "public-client", "secret-client", "http://localhost/callback", client=http
+    )
+    verifier, challenge = new_pkce_pair()
+    url = oauth.authorization_url("random-state", challenge)
+    query = parse_qs(urlsplit(url).query)
+    assert query["state"] == ["random-state"]
+    assert query["code_challenge"] == [challenge]
+    assert query["code_challenge_method"] == ["S256"]
+    assert "secret-client" not in url and verifier not in url
+    assert oauth.exchange_code("fake-code", verifier)["access_token"] == "fake-access"
+    assert oauth.refresh("fake-refresh")["access_token"] == "fake-access"
+    oauth.revoke("fake-refresh")
+    assert len(seen) == 3
+
+
+def test_oauth_provider_errors_are_sanitized():
+    from aster_backend.google_calendar import GoogleOAuthClient
+
+    http = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(400, text="bad")))
+    oauth = GoogleOAuthClient(
+        "public-client", "private-client-secret", "http://localhost/callback", client=http
+    )
+    with pytest.raises(CalendarProviderError, match="google_token_request_failed") as error:
+        oauth.exchange_code("private-code", "private-verifier")
+    assert "private" not in str(error.value)
+    with pytest.raises(CalendarProviderError, match="google_revoke_failed"):
+        oauth.revoke("private-refresh")

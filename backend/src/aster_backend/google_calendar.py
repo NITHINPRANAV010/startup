@@ -83,3 +83,87 @@ class GoogleCalendarClient:
             return busy
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise CalendarProviderError("calendar_availability_failed") from exc
+
+
+class GoogleOAuthClient:
+    """Google OAuth transport; callers must verify and consume state before exchange."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        redirect_uri: str,
+        *,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._redirect_uri = redirect_uri
+        self._client = client or httpx.Client(timeout=15)
+
+    def authorization_url(self, state: str, code_challenge: str) -> str:
+        from urllib.parse import urlencode
+
+        if not state or not code_challenge:
+            raise ValueError("OAuth state and PKCE challenge are required")
+        params = {
+            "client_id": self._client_id,
+            "redirect_uri": self._redirect_uri,
+            "response_type": "code",
+            "scope": " ".join(sorted(REQUIRED_SCOPES)),
+            "access_type": "offline",
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
+
+    def exchange_code(self, code: str, verifier: str) -> dict[str, Any]:
+        return self._token_request(
+            {
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": self._redirect_uri,
+                "grant_type": "authorization_code",
+            }
+        )
+
+    def refresh(self, refresh_token: str) -> dict[str, Any]:
+        return self._token_request({"refresh_token": refresh_token, "grant_type": "refresh_token"})
+
+    def revoke(self, token: str) -> None:
+        try:
+            response = self._client.post(
+                "https://oauth2.googleapis.com/revoke", data={"token": token}
+            )
+            response.raise_for_status()
+        except httpx.HTTPError:
+            raise CalendarProviderError("google_revoke_failed") from None
+
+    def _token_request(self, data: dict[str, str]) -> dict[str, Any]:
+        try:
+            response = self._client.post(
+                "https://oauth2.googleapis.com/token",
+                data={**data, "client_id": self._client_id, "client_secret": self._client_secret},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("access_token"), str):
+                raise ValueError("invalid token response")
+            return payload
+        except (httpx.HTTPError, ValueError):
+            raise CalendarProviderError("google_token_request_failed") from None
+
+
+def new_pkce_pair() -> tuple[str, str]:
+    import base64
+    import hashlib
+    import secrets
+
+    verifier = secrets.token_urlsafe(64)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    return verifier, challenge

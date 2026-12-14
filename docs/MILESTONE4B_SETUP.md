@@ -1,6 +1,6 @@
 # Google Calendar OAuth setup
 
-Milestone 4B implementation is in progress. The OAuth connection flow, integration controls and real Calendar execution are not yet connected; configuring credentials alone does not enable real actions.
+Milestone 4B implementation is in progress. The local OAuth fields are configured and an encryption key has been generated. OAuth transport primitives for PKCE, code exchange, refresh and revocation are tested with mocked HTTP responses. The OAuth callback, user-bound state, encrypted database storage, integration controls and real Calendar execution are not yet connected; configuring credentials alone does not enable real actions.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project. In APIs & Services, enable Google Calendar API.
 2. Open Google Auth Platform, configure Branding and Audience, select testing where applicable, and add your Google account as a test user. Google may require verification before a public release.
