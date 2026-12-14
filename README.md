@@ -12,7 +12,9 @@ A cross-platform personal assistant that turns user intent into planned, permiss
 
 ## Current implementation
 
-Milestone 4A established live Gemini planning, Supabase sign-in, PostgreSQL persistence, and a verified simulated Calendar workflow. Milestone 4B adds a backend-owned Google Calendar connection and real Calendar adapter; a real account authorization and approved Google event are still required to verify the integration. Other tools remain simulated.
+Milestone 4A established live Gemini planning, Supabase sign-in, PostgreSQL persistence, and a verified simulated Calendar workflow. Milestone 4B adds the backend-owned Google Calendar connection and real Calendar adapter. The configured account completed an approved event workflow, and the event was read back from Google and matched to the persisted approval and task history. Other tools remain simulated.
+
+See [Milestone 4B verification](docs/MILESTONE4B_VERIFICATION.md) for acceptance evidence and remaining platform checks, and [Google Calendar setup](docs/MILESTONE4B_SETUP.md) for configuration.
 
 The backend persists tasks, approvals, ordered events, and encrypted Google tokens. A Calendar write requires approval and Google readback verification. See [API contract](docs/API.md), [architecture](docs/APP_ARCHITECTURE.md), and [Google Calendar setup](docs/MILESTONE4B_SETUP.md).
 

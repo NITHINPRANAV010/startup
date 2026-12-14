@@ -1,6 +1,6 @@
 # Google Calendar OAuth setup
 
-Milestone 4B is implemented for the primary Google Calendar and tested with mocked Google responses. OAuth state, PKCE, encrypted PostgreSQL token storage, refresh and disconnect, real free/busy, approval, event creation and readback are wired into the backend and Flutter app. A real Google account authorization and approved event are still required before this milestone can be marked complete. Other adapters remain simulated.
+Milestone 4B is complete for the configured local account. OAuth, encrypted PostgreSQL token storage, refresh and disconnect, live availability, approval-bound event creation, and Google readback are implemented. The user approved a real event in Aster and independently confirmed it in Google Calendar; a fresh backend readback matched the event to the persisted approval and task history. Other adapters remain simulated. See [Milestone 4B verification](MILESTONE4B_VERIFICATION.md). Use the setup steps below when configuring another environment or Google account.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project. In APIs & Services, enable Google Calendar API.
 2. Open Google Auth Platform, configure Branding and Audience, select testing where applicable, and add your Google account as a test user. Google may require verification before a public release.

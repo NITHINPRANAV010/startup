@@ -1,6 +1,6 @@
 # Milestone 4B: Real Google Calendar integration plan
 
-Status: approved and implementation underway. A real authorized account and an explicitly approved, verified event are still required for completion.
+Status: implementation and live end-to-end acceptance complete on 2026-12-14. See [Milestone 4B verification](MILESTONE4B_VERIFICATION.md). Native platform builds and OAuth return behavior still require device testing.
 
 ## Scope and prerequisites
 
