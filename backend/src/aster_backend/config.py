@@ -26,6 +26,10 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5217",
     ]
     enable_calendar_simulation: bool = False
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    google_oauth_redirect_uri: str | None = None
+    oauth_token_encryption_key: str | None = None
     max_agent_turns: int = 4
     max_command_length: int = 4000
     approval_ttl_minutes: int = 15
