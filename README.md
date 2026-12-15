@@ -49,4 +49,4 @@ flutter build web --no-pub
 
 See [cross-platform status](docs/CROSS_PLATFORM.md) for native platform prerequisites and current blockers. Never commit `.env` files, tokens, provider keys, or OAuth credentials.
 
-For prior milestone evidence see [Milestone 4B verification](docs/MILESTONE4B_VERIFICATION.md), [Milestone 4A setup](docs/MILESTONE4A_SETUP.md), and [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md). Gmail configuration and compliance boundaries are in [Milestone 5A setup](docs/MILESTONE5A_SETUP.md). Milestones 5B and 5C have not started.
+For prior milestone evidence see [Milestone 4B verification](docs/MILESTONE4B_VERIFICATION.md), [Milestone 4A setup](docs/MILESTONE4A_SETUP.md), and [Milestone 3 verification](docs/MILESTONE3_VERIFICATION.md). Gmail configuration and compliance boundaries are in [Milestone 5A setup](docs/MILESTONE5A_SETUP.md). The browser milestones are documented in [Milestone 6B status](docs/MILESTONE6B_STATUS.md) and [Milestone 6C status](docs/MILESTONE6C_STATUS.md). Milestone 6C is limited to an approved synthetic booking simulation; it does not make real bookings or payments.

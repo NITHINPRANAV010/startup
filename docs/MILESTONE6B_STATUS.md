@@ -1,6 +1,6 @@
 # Milestone 6B — Intelligent Browser Interaction and Live Workspace
 
-Status: implementation complete; automated checks and the production Web build pass. The live workspace is ready for user visual review. Browsing remains restricted to the controlled fixture site.
+Status: verified; automated checks and the production Web build pass. The user confirmed the controlled task returned 9:30 AM; authenticated execution events and screenshot previews were also verified. Browsing remains restricted to the controlled fixture site.
 
 ## Implemented in this checkout
 
@@ -19,7 +19,7 @@ Status: implementation complete; automated checks and the production Web build p
 - Multimodal Gemini calls are opt-in by visual need and incur normal model usage. No billing settings are changed by this implementation.
 - Cancellation and pause are cooperative checkpoints, not OS-level process interruption. A model request or browser action in progress must return before the next control check.
 
-Automated verification: backend tests and Ruff pass (two optional PostgreSQL-only tests are skipped in the default suite); Flutter formatting, analysis, and all 23 Flutter tests pass; the release Web build succeeds. FastAPI health and browser routes, plus the built Web preview, return successfully. User visual review through the signed-in Flutter app remains pending.
+Automated verification: backend tests and Ruff pass (two optional PostgreSQL-only tests are skipped in the default suite); Flutter formatting, analysis, and all 23 Flutter tests pass; the release Web build succeeds. FastAPI health and browser routes, plus the built Web preview, return successfully. The signed-in task returned 9:30 AM and was accepted by the user. The Milestone 6C verification session also checked persisted task events and authenticated screenshot previews.
 
 Connectivity regression fixed: when a signed-in account had no selected task yet, the initial workspace load attempted to sort a constant empty screenshot-event list. The resulting exception was caught as a connection failure and mislabeled the healthy backend as offline. The workspace now sorts a mutable empty list, retries actual health checks every three seconds while offline, and stops retrying once the backend responds. Regression tests cover both the empty signed-in workspace and recovery after an initial failed health check.
 

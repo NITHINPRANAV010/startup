@@ -16,7 +16,12 @@ from aster_backend.db import create_database_engine, run_migrations
 from aster_backend.google_oauth_api import gmail_router
 from aster_backend.google_oauth_api import router as google_oauth_router
 from aster_backend.logging_config import configure_logging
-from aster_backend.models import ApprovalRecord, TaskRecord, utc_now
+from aster_backend.models import (
+    ApprovalRecord,
+    MovieBookingReservationRecord,
+    TaskRecord,
+    utc_now,
+)
 from aster_backend.orchestrator import append_event
 from aster_backend.tools import build_tool_registry
 
@@ -115,6 +120,31 @@ def create_app(
                 )
             ).all()
             for task in interrupted:
+                pending_movie = session.scalar(
+                    select(MovieBookingReservationRecord).where(
+                        MovieBookingReservationRecord.user_id == task.user_id,
+                        MovieBookingReservationRecord.task_id == task.id,
+                        MovieBookingReservationRecord.status == "executing",
+                    )
+                )
+                if pending_movie is not None:
+                    pending_movie.status = "outcome_unknown"
+                    task.status = "outcome_unknown"
+                    task.error_code = "movie_booking_outcome_unknown"
+                    task.browser_active = False
+                    task.browser_paused = False
+                    append_event(
+                        session,
+                        task,
+                        "task.outcome_unknown",
+                        {
+                            "code": task.error_code,
+                            "message": (
+                                "The booking action may have completed. It will not be repeated."
+                            ),
+                        },
+                    )
+                    continue
                 if task.browser_active:
                     task.status = "failed"
                     task.error_code = "browser_interrupted"

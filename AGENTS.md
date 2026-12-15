@@ -32,9 +32,10 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 ## Current milestone status
 
 - Milestone 6A controlled-site browser integration is complete and user-accepted.
-- Milestone 6B live browser workspace and intelligent controlled-site interaction is implemented; automated checks pass and user visual review is pending.
+- Milestone 6B live browser workspace and intelligent controlled-site interaction is verified; authenticated task events and screenshot previews were checked, and the user confirmed the 9:30 AM result.
+- Milestone 6C adds a controlled, synthetic movie booking workflow behind persisted reservations and exact user approval; live Gemini acceptance remains pending manual testing.
 - Keep browsing restricted to the synthetic fixture site. Browser screenshots are temporary, redacted, and user-owned; pause/stop controls take effect at operation checkpoints.
-- Do not enable external website access or consequential browser actions until separately reviewed and authorized.
+- Movie checkout is simulation-only and never contacts a cinema or payment provider. Keep real external-site browser actions disabled until separately reviewed and authorized.
 
 ## Product roadmap priorities
 

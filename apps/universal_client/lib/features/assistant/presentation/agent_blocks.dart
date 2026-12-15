@@ -326,7 +326,9 @@ class ApprovalRequestCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    action.replaceAll('_', ' '),
+                    action == 'movie_booking_confirm'
+                        ? 'Simulated movie booking'
+                        : action.replaceAll('_', ' '),
                     style: Theme.of(context).textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
@@ -357,6 +359,8 @@ class ApprovalRequestCard extends StatelessWidget {
           ),
         if (action == 'gmail_send_email')
           _EmailApprovalDetails(parameters: parameters)
+        else if (action == 'movie_booking_confirm')
+          _MovieBookingApprovalDetails(parameters: parameters)
         else
           ...parameters.entries.map(
             (entry) => Padding(
@@ -423,6 +427,65 @@ class ApprovalRequestCard extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _MovieBookingApprovalDetails extends StatelessWidget {
+  const _MovieBookingApprovalDetails({required this.parameters});
+
+  final Map<String, Object?> parameters;
+
+  @override
+  Widget build(BuildContext context) {
+    final seats = (parameters['seats'] as List<Object?>? ?? const [])
+        .whereType<String>()
+        .join(', ');
+    final currency = parameters['currency'] == 'INR' ? '₹' : '';
+    final details = <(String, String)>[
+      ('Movie', parameters['movie_name'] as String? ?? 'Movie'),
+      ('Theatre', parameters['theatre_name'] as String? ?? 'Theatre'),
+      (
+        'Show',
+        '${parameters['show_date_label'] ?? parameters['show_date'] ?? ''} · ${parameters['showtime'] ?? ''}',
+      ),
+      ('Seats', seats),
+      (
+        'Tickets',
+        '${parameters['ticket_count'] ?? ''} · $currency${parameters['unit_price'] ?? ''} each',
+      ),
+      ('Total', '$currency${parameters['total_price'] ?? ''}'),
+      (
+        'Action',
+        parameters['exact_action'] as String? ??
+            'Complete this synthetic booking.',
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final item in details)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: RichText(
+              text: TextSpan(
+                style: Theme.of(context).textTheme.bodySmall,
+                children: [
+                  TextSpan(
+                    text: '${item.$1}: ',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  TextSpan(text: item.$2),
+                ],
+              ),
+            ),
+          ),
+        const SizedBox(height: 4),
+        const StatusPill(
+          label: 'SIMULATION · NO PAYMENT',
+          color: AppTokens.forest,
+        ),
+      ],
+    );
+  }
 }
 
 class _EmailApprovalDetails extends StatelessWidget {

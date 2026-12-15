@@ -202,6 +202,56 @@ void main() {
     expect(approved, isTrue);
   });
 
+  testWidgets('movie approval shows exact simulation details before checkout', (
+    tester,
+  ) async {
+    var approved = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ApprovalRequestCard(
+            action: 'movie_booking_confirm',
+            parameters: const {
+              'movie_name': 'The Paper Kingdom',
+              'theatre_name': 'Aster PVR Central',
+              'show_date_label': 'Tomorrow',
+              'showtime': '18:30',
+              'seats': ['A1', 'A2'],
+              'ticket_count': 2,
+              'unit_price': 160,
+              'total_price': 320,
+              'currency': 'INR',
+              'exact_action': 'Complete this synthetic booking; no real booking or payment will occur.',
+            },
+            expiresAt: DateTime.utc(2026, 12, 16),
+            simulated: true,
+            onDecision: (value) => approved = value,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('SIMULATED'), findsOneWidget);
+    for (final expected in [
+      'The Paper Kingdom',
+      'Aster PVR Central',
+      'A1, A2',
+      '₹320',
+    ]) {
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is RichText &&
+              widget.text.toPlainText().contains(expected),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.text('SIMULATION · NO PAYMENT'), findsOneWidget);
+    await tester.tap(find.text('Approve simulated action'));
+    expect(approved, isTrue);
+  });
+
   testWidgets('duplicate email needs a separate repeat confirmation', (
     tester,
   ) async {

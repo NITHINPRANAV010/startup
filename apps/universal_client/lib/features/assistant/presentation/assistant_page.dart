@@ -593,6 +593,14 @@ class _TaskWorkflow extends ConsumerWidget {
                       ? 'That Calendar slot is no longer free. No event was created; request a new time.'
                       : task.errorCode == 'calendar_integration_failed'
                       ? 'Google Calendar could not be checked. Review your connection and permissions, then retry.'
+                      : task.errorCode == 'movie_booking_outcome_unknown'
+                      ? 'Aster may have confirmed this simulated booking, but could not verify the saved result. Check its persisted status before doing anything else. Aster will not repeat checkout.'
+                      : task.errorCode == 'movie_duplicate_action_blocked'
+                      ? 'A matching movie booking was already prepared or completed for these seats. Aster blocked the duplicate.'
+                      : task.errorCode == 'movie_booking_budget_exceeded'
+                      ? 'The selected seats exceed your stated total budget. No booking was prepared; ask Aster to find another option.'
+                      : task.errorCode == 'movie_booking_seats_not_adjacent'
+                      ? 'The selected seats were not adjacent. No booking was prepared; ask Aster to choose another option.'
                       : 'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
                 ),
                 if (task.errorCode == 'gmail_send_outcome_unknown')
@@ -608,6 +616,19 @@ class _TaskWorkflow extends ConsumerWidget {
                       label: const Text('Check Gmail send status'),
                     ),
                   ),
+                if (task.errorCode == 'movie_booking_outcome_unknown')
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: approvalBusy
+                          ? null
+                          : () => ref
+                                .read(agentWorkspaceProvider.notifier)
+                                .reconcileMovieBooking(task.id),
+                      icon: const Icon(Icons.sync_rounded, size: 17),
+                      label: const Text('Check saved booking status'),
+                    ),
+                  ),
               ],
               if (!browserTask &&
                   !{
@@ -615,6 +636,7 @@ class _TaskWorkflow extends ConsumerWidget {
                     'failed',
                     'cancelled',
                     'rejected',
+                    'outcome_unknown',
                   }.contains(_statusName(task.status))) ...[
                 const SizedBox(height: 8),
                 Align(
@@ -639,6 +661,16 @@ class _TaskWorkflow extends ConsumerWidget {
 String _resultMessage(Map<String, Object?> result) {
   final output = result['output'];
   final note = output is Map ? output['note'] as String? : null;
+  final booking = output is Map ? output['booking_details'] : null;
+  final confirmation = output is Map ? output['confirmation'] : null;
+  if (result['tool'] == 'movie_booking_confirm' && booking is Map) {
+    final code = confirmation is Map ? confirmation['booking_code'] : null;
+    return 'Simulated booking confirmed${code is String ? ' · $code' : ''}: '
+        '${booking['movie_name']} at ${booking['theatre_name']}, '
+        '${booking['show_date_label']} ${booking['showtime']}, '
+        'seats ${(booking['seats'] as List<Object?>? ?? const []).join(', ')} · '
+        '₹${booking['total_price']}. No payment was taken.';
+  }
   return result['message'] as String? ?? note ?? 'Task result received.';
 }
 

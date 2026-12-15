@@ -386,6 +386,23 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     }
   }
 
+  Future<void> reconcileMovieBooking(String taskId) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    state = AsyncData(previous.copyWith(refreshing: true, clearMessage: true));
+    try {
+      final task = await _api.reconcileMovieBooking(taskId);
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          refreshing: false,
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
   Future<void> cancel(String taskId) async {
     final previous = state.asData?.value;
     if (previous == null) return;
@@ -513,6 +530,8 @@ String _apiMessage(DioException error, int? statusCode) {
     'gmail_reconciliation_not_available' =>
       'This send does not have an uncertain outcome to check.',
     'gmail_send_outcome_unknown' => 'Gmail did not confirm whether the message was sent. Check its status before any retry.',
+    'movie_booking_not_found' =>
+      'This saved synthetic booking could not be found for this account.',
     'gmail_reconnect_required' =>
       'Reconnect Gmail before asking Aster to use it.',
     'gmail_permission_missing' =>

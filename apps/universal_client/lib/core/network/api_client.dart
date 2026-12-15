@@ -106,6 +106,13 @@ class ApiClient {
         _object(await _dio.post('/api/v1/tasks/$taskId/gmail/reconcile')),
       );
 
+  Future<TaskSnapshot> reconcileMovieBooking(String taskId) async =>
+      TaskSnapshot.fromJson(
+        _object(
+          await _dio.post('/api/v1/tasks/$taskId/movie-booking/reconcile'),
+        ),
+      );
+
   Future<String> getThemePreference() async =>
       (_object(await _dio.get('/api/v1/preferences'))['theme'] as String?) ??
       'system';

@@ -23,7 +23,10 @@ PAGES = {
     "/library/events": "events.html",
     "/parks": "parks.html",
     "/contact": "contact.html",
+    "/movies": "movies.html",
+    "/movies/checkout": "movie_checkout.html",
 }
+ASSETS = {"/assets/movie_booking.js": "movie_booking.js"}
 _VISUAL_CUES = re.compile(
     r"\b(visual|visually|screenshot|image|color|colour|left|right|above|below|chart|diagram|icon|layout)\b",
     re.IGNORECASE,
@@ -38,6 +41,10 @@ class OpenPage(BaseModel):
 class TargetAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target_id: str = Field(pattern=r"^t\d{1,3}$")
+
+
+class ToggleAction(TargetAction):
+    selected: bool
 
 
 class FillField(TargetAction):
@@ -80,6 +87,7 @@ class ControlledBrowser:
                 accept_downloads=False,
                 viewport={"width": 1280, "height": 800},
                 device_scale_factor=1,
+                timezone_id="Asia/Kolkata",
                 reduced_motion="reduce",
             )
             self._context.route("**/*", self._route)
@@ -101,6 +109,25 @@ class ControlledBrowser:
     def _route(self, route):
         url = urlsplit(route.request.url)
         filename = PAGES.get(url.path)
+        asset = ASSETS.get(url.path)
+        if (
+            route.request.method == "GET"
+            and url.scheme == "https"
+            and url.netloc == "aster-test.invalid"
+            and not url.query
+            and asset
+        ):
+            route.fulfill(
+                status=200,
+                content_type="text/javascript",
+                body=(self.fixture_dir / asset).read_text(encoding="utf-8-sig"),
+                headers={
+                    "Content-Security-Policy": "default-src 'none'; script-src 'self'",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+            return
         if (
             route.request.method != "GET"
             or url.scheme != "https"
@@ -116,7 +143,8 @@ class ControlledBrowser:
             body=(self.fixture_dir / filename).read_text(encoding="utf-8-sig"),
             headers={
                 "Content-Security-Policy": (
-                    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                    "base-uri 'none'; "
                     "form-action 'none'; "
                     "frame-ancestors 'none'; object-src 'none'"
                 ),
@@ -128,14 +156,20 @@ class ControlledBrowser:
     def open(self, path: str):
         if path not in PAGES:
             raise ValueError("browser_destination_not_allowed")
-        self._page.goto(ORIGIN + path, wait_until="domcontentloaded")
+        self._page.goto(ORIGIN + path, wait_until="load")
+        if path == "/movies":
+            self._page.wait_for_function("() => window.asterMovieSummary !== undefined")
+        elif path == "/movies/checkout":
+            self._page.wait_for_function(
+                "() => typeof window.asterLoadApprovedBooking === 'function'"
+            )
         return self.observe()
 
     def observe(self):
         data = self._page.evaluate(
             """() => {
               const allowed = new Set(["/", "/library", "/library/hours",
-                "/library/events", "/parks", "/contact"]);
+                "/library/events", "/parks", "/contact", "/movies", "/movies/checkout"]);
               const visible = (element) => {
                 const rect = element.getBoundingClientRect();
                 const style = getComputedStyle(element);
@@ -162,8 +196,9 @@ class ControlledBrowser:
                   return {text: label(element), path: safe ? url.pathname : null, safe};
                 }).filter((link) => link.safe).slice(0, 30);
               const targets = [];
-              const selectors = "a[href],button,input:not([type=hidden]),textarea,select," +
-                "[role=button],[role=link],[contenteditable=true]";
+              const selectors = "a[href],button:not([data-aster-approval-required])," +
+                "input:not([type=hidden]),textarea,select,[role=button],[role=link]," +
+                "[contenteditable=true]";
               for (const element of document.querySelectorAll(selectors)) {
                 if (!visible(element) || element.disabled || element.type === "password" ||
                     element.type === "file" || element.type === "submit" ||
@@ -178,8 +213,14 @@ class ControlledBrowser:
                 const id = `t${targets.length + 1}`;
                 element.setAttribute("data-aster-target", id);
                 targets.push({id, role: kind, label: label(element),
-                  can_fill: element.matches("input:not([type=hidden]),textarea,select," +
-                    "[contenteditable=true]")});
+                  can_fill: element.matches("input:not([type=hidden]),textarea," +
+                    "[contenteditable=true]"),
+                  can_select: element.matches("select"),
+                  can_toggle: element.matches("input[type=checkbox],input[type=radio]"),
+                  selected: element.matches("input[type=checkbox],input[type=radio]")
+                    ? element.checked : element.getAttribute("aria-pressed") === "true",
+                  options: element.matches("select")
+                    ? [...element.options].map((option) => option.label).slice(0, 30) : []});
                 if (targets.length >= 60) break;
               }
               return {links, targets,
@@ -235,10 +276,27 @@ class ControlledBrowser:
         target = self._target(target_id, fillable=True)
         role = self._targets[target_id].get("role")
         if role == "select":
-            target.select_option(label=text)
-        else:
-            target.fill(text)
+            raise ValueError("browser_select_tool_required")
+        target.fill(text)
         return self.observe()
+
+    def select(self, target_id: str, label: str):
+        target = self._target(target_id)
+        if not self._targets[target_id].get("can_select"):
+            raise ValueError("browser_target_not_select")
+        target.select_option(label=label)
+        return self.observe()
+
+    def toggle(self, target_id: str, selected: bool):
+        target = self._target(target_id)
+        if not self._targets[target_id].get("can_toggle"):
+            raise ValueError("browser_target_not_toggle")
+        if bool(target.is_checked()) != selected:
+            target.click()
+        return self.observe()
+
+    def movie_booking_summary(self) -> dict | None:
+        return self._page.evaluate("() => window.asterMovieSummary || null")
 
     def scroll(self, direction: Literal["up", "down"]):
         amount = -600 if direction == "up" else 600
@@ -317,6 +375,24 @@ def _declarations() -> list[dict]:
             "parameters": FillField.model_json_schema(),
         },
         {
+            "name": "browser_select",
+            "description": "Choose an available label from an observed dropdown control.",
+            "parameters": FillField.model_json_schema(),
+        },
+        {
+            "name": "browser_toggle",
+            "description": "Set an observed checkbox or radio control to the requested value.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_id": {"type": "string", "pattern": "^t\\d{1,3}$"},
+                    "selected": {"type": "boolean"},
+                },
+                "required": ["target_id", "selected"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "browser_scroll",
             "description": "Scroll the current controlled page up or down one bounded amount.",
             "parameters": ScrollPage.model_json_schema(),
@@ -330,6 +406,15 @@ def _declarations() -> list[dict]:
             "name": "browser_finish",
             "description": "Finish only by quoting the exact answer from the current page text.",
             "parameters": FinishResearch.model_json_schema(),
+        },
+        {
+            "name": "browser_prepare_booking",
+            "description": (
+                "Finish the movie search only after the live booking summary shows the chosen "
+                "movie, theatre, show, adjacent seats and total within the user's constraints. "
+                "This only prepares a simulation and never checks out."
+            ),
+            "parameters": ObservePage.model_json_schema(),
         },
     ]
 
@@ -348,9 +433,12 @@ def navigate_controlled_site(
     on_action: Callable[[str, str, str], None] = lambda _action, _target, _stage: None,
     max_actions: int = 8,
     timeout_seconds: int = 90,
+    prepare_booking: bool = False,
 ):
     """Run a dynamic DOM/accessibility action loop on the isolated fixture site."""
     declarations = _declarations()
+    if not prepare_booking:
+        declarations = [item for item in declarations if item["name"] != "browser_prepare_booking"]
     deadline = time.monotonic() + timeout_seconds
     observations = []
     usage = {"input_tokens": 0, "output_tokens": 0}
@@ -424,6 +512,20 @@ def navigate_controlled_site(
                     "source_text": current["text"],
                     **usage,
                 }
+            if call.name == "browser_prepare_booking":
+                if not prepare_booking:
+                    return {"status": "invalid_action", **usage}
+                ObservePage.model_validate(call.arguments)
+                summary = browser.movie_booking_summary()
+                if not isinstance(summary, dict):
+                    return {"status": "booking_summary_unavailable", **usage}
+                return {
+                    "status": "prepared",
+                    "booking_details": summary,
+                    "source_title": browser.observe()["title"],
+                    "source_path": browser.observe()["path"],
+                    **usage,
+                }
 
             if call.name == "browser_open":
                 args = OpenPage.model_validate(call.arguments)
@@ -455,6 +557,45 @@ def navigate_controlled_site(
                 on_screenshot(observation, image, "before_action", target_label, redacted)
                 action = "fill"
                 act = partial(browser.fill, args.target_id, args.text)
+            elif call.name == "browser_select":
+                args = FillField.model_validate(call.arguments)
+                target = next(
+                    (
+                        item
+                        for item in observation.get("targets", [])
+                        if item["id"] == args.target_id
+                    ),
+                    None,
+                )
+                if (
+                    not target
+                    or not target.get("can_select")
+                    or args.text not in target.get("options", [])
+                ):
+                    return {"status": "blocked_target", **usage}
+                target_label = browser.highlight(args.target_id)
+                image, redacted = browser.screenshot()
+                on_screenshot(observation, image, "before_action", target_label, redacted)
+                action = "select"
+                act = partial(browser.select, args.target_id, args.text)
+            elif call.name == "browser_toggle":
+                args = ToggleAction.model_validate(call.arguments)
+                selected = args.selected
+                target = next(
+                    (
+                        item
+                        for item in observation.get("targets", [])
+                        if item["id"] == args.target_id
+                    ),
+                    None,
+                )
+                if not target or not target.get("can_toggle") or not isinstance(selected, bool):
+                    return {"status": "blocked_target", **usage}
+                target_label = browser.highlight(args.target_id)
+                image, redacted = browser.screenshot()
+                on_screenshot(observation, image, "before_action", target_label, redacted)
+                action = "toggle"
+                act = partial(browser.toggle, args.target_id, selected)
             elif call.name == "browser_scroll":
                 args = ScrollPage.model_validate(call.arguments)
                 action, target_label = "scroll", args.direction
@@ -474,7 +615,16 @@ def navigate_controlled_site(
             try:
                 page = act()
             except Exception:
-                return {"status": "action_failed", "failed_action": action, **usage}
+                failures = sum(item.get("tool") == "browser_action_error" for item in observations)
+                if failures >= 2:
+                    return {"status": "action_failed", "failed_action": action, **usage}
+                page = browser.observe()
+                on_observation(page)
+                observations.append(
+                    {"tool": "browser_action_error", "result": {"action": action, "state": page}}
+                )
+                current_image, _ = browser.screenshot()
+                continue
             on_action(action, target_label, "completed")
             on_observation(page)
             current_image, redacted = browser.screenshot()

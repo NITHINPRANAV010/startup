@@ -24,10 +24,12 @@ from aster_backend.google_calendar import (
 from aster_backend.models import (
     ApprovalRecord,
     GmailExecutionReservation,
+    MovieBookingReservationRecord,
     TaskEventRecord,
     TaskRecord,
     utc_now,
 )
+from aster_backend.movie_booking import MovieBookingOutcomeUnknown
 from aster_backend.schemas import ApprovalSummary, CommandRequest, TaskSnapshot
 from aster_backend.tools import (
     CalendarEventInput,
@@ -269,6 +271,31 @@ def start_task(
                 if proposed_calls:
                     break
                 if observations:
+                    prepared_movie = any(
+                        item.get("tool") == "controlled_movie_booking"
+                        and isinstance(item.get("result"), dict)
+                        and item["result"].get("status") == "prepared"
+                        for item in observations
+                    )
+                    if prepared_movie:
+                        task.status = "waiting_for_input"
+                        task.result = {
+                            "message": (
+                                "The synthetic booking is prepared. Review its exact details "
+                                "and approve before checkout."
+                            ),
+                            "verified": False,
+                            "simulated": True,
+                        }
+                        append_event(
+                            session,
+                            task,
+                            "task.waiting_for_input",
+                            {
+                                "message": "Booking prepared; no booking or payment has occurred.",
+                            },
+                        )
+                        return task_snapshot(session, task, settings)
                     task.status = "completed"
                     user_message = turn.text or "Read-only task completed."
                     if private_content_seen:
@@ -453,6 +480,19 @@ def start_task(
         spec, arguments = proposed_calls[0]
         expires_at = utc_now() + timedelta(minutes=settings.approval_ttl_minutes)
         parameters = arguments.model_dump(mode="json")
+        if spec.name == "movie_booking_confirm":
+            from aster_backend.movie_booking import approval_view
+
+            reservation = session.scalar(
+                select(MovieBookingReservationRecord).where(
+                    MovieBookingReservationRecord.user_id == actor.user_id,
+                    MovieBookingReservationRecord.task_id == task.id,
+                    MovieBookingReservationRecord.booking_ref == arguments.booking_ref,
+                )
+            )
+            if reservation is None or reservation.status != "prepared":
+                raise ValueError("movie_booking_not_found")
+            parameters = approval_view(reservation)
         sensitive_email = spec.name == "gmail_send_email"
         digest = action_hash(
             actor.user_id,
@@ -523,6 +563,9 @@ def start_task(
                 "real_gmail_requires_live_planner",
             }
             or str(exc).startswith("browser_")
+            or str(exc).startswith("movie_browser_")
+            or str(exc).startswith("movie_booking_")
+            or str(exc) == "movie_duplicate_action_blocked"
             else "invalid_tool_parameters"
         )
         task.status = "failed"
@@ -541,7 +584,10 @@ def start_task(
         task.status = "failed"
         task.error_code = code
         append_event(session, task, "task.failed", {"code": code})
-        logger.warning("agent task failed", extra={"task_id": task.id, "error_code": code})
+        logger.warning(
+            f"agent task failed ({type(exc).__name__})",
+            extra={"task_id": task.id, "error_code": code, "error_type": type(exc).__name__},
+        )
     return task_snapshot(session, task, settings)
 
 
@@ -639,7 +685,12 @@ def decide_approval(
     if not spec.simulated and task.simulated:
         raise HTTPException(409, detail={"code": "integration_mode_changed"})
     try:
-        arguments = spec.input_model.model_validate(action_parameters)
+        if approval.action_name == "movie_booking_confirm":
+            arguments = spec.input_model.model_validate(
+                {"booking_ref": action_parameters.get("booking_ref")}
+            )
+        else:
+            arguments = spec.input_model.model_validate(action_parameters)
     except ValidationError as exc:
         raise HTTPException(409, detail={"code": "approval_action_invalid"}) from exc
 
@@ -788,7 +839,10 @@ def decide_approval(
         result = spec.handler(arguments, context)
     except Exception as exc:
         task.status = "failed"
-        if isinstance(exc, GmailProviderError):
+        if isinstance(exc, MovieBookingOutcomeUnknown):
+            task.status = "outcome_unknown"
+            task.error_code = "movie_booking_outcome_unknown"
+        elif isinstance(exc, GmailProviderError):
             task.error_code = (
                 "gmail_send_outcome_unknown"
                 if str(exc) in {"gmail_send_outcome_unknown", "gmail_send_verification_failed"}
@@ -817,7 +871,8 @@ def decide_approval(
         event = "task.outcome_unknown" if task.status == "outcome_unknown" else "task.failed"
         append_event(session, task, event, {"tool": spec.name, "code": task.error_code})
         logger.warning(
-            "tool execution failed", extra={"task_id": task.id, "error_code": task.error_code}
+            f"tool execution failed ({type(exc).__name__})",
+            extra={"task_id": task.id, "error_code": task.error_code},
         )
         return task_snapshot(session, task, settings)
 

@@ -1,9 +1,10 @@
 import asyncio
 import base64
+import logging
 import os
 import re
 from dataclasses import replace
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import (
@@ -36,6 +37,8 @@ from aster_backend.models import (
     ApprovalRecord,
     GoogleCalendarConnectionRecord,
     GoogleGmailConnectionRecord,
+    MovieBookingReservationRecord,
+    MovieSeatClaimRecord,
     TaskEventRecord,
     TaskRecord,
     UserPreferenceRecord,
@@ -70,6 +73,7 @@ from aster_backend.tools import (
 
 router = APIRouter()
 v1 = APIRouter(prefix="/api/v1")
+logger = logging.getLogger(__name__)
 
 
 class ControlledBrowserResearchInput(ToolInput):
@@ -87,7 +91,16 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
     settings = request.app.state.settings
     if not settings.enable_controlled_browser or "agent:use" not in actor.permissions:
         return actor, registry
-    from aster_backend.browser_lab import navigate_controlled_site
+    from aster_backend.browser_lab import ControlledBrowser, navigate_controlled_site
+    from aster_backend.movie_booking import (
+        MovieBookingConfirmInput,
+        MovieBookingOutcomeUnknown,
+        approval_view,
+        approved_details_match,
+        find_reservation,
+        reserve_booking,
+        verify_confirmation,
+    )
 
     fixture_dir = Path(__file__).resolve().parents[2] / "tests" / "browser_fixture"
     local_browsers = Path(__file__).resolve().parents[2] / "data" / "playwright-browsers"
@@ -223,6 +236,371 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
         handler=run_browser,
         verifier=lambda _values, result, _context: result.get("status") == "verified",
         simulated=False,
+    )
+
+    def run_movie_browse(values, context):
+        task = session.scalar(
+            select(TaskRecord).where(
+                TaskRecord.id == context.task_id,
+                TaskRecord.user_id == context.user_id,
+            )
+        )
+        if task is None or task.cancellation_requested or task.status == "cancelled":
+            return {"status": "cancelled", "simulated": True}
+        task.browser_active = True
+        task.browser_paused = False
+        task.status = "executing"
+        session.commit()
+        append_event(session, task, "browser.session_started", {"site": "synthetic_movie_booking"})
+
+        def state():
+            session.refresh(task)
+            if task.status == "cancelled" or task.cancellation_requested:
+                return "cancelled"
+            return "paused" if task.browser_paused else "running"
+
+        def observed(page):
+            if state() != "cancelled":
+                append_event(
+                    session,
+                    task,
+                    "browser.page_observed",
+                    {
+                        "title": page["title"],
+                        "path": page["path"],
+                        "url": page["url"],
+                        "controlled_test_site": True,
+                    },
+                )
+
+        def action(name, target, stage):
+            if state() != "cancelled":
+                append_event(
+                    session,
+                    task,
+                    f"browser.action_{stage}",
+                    {
+                        "action": name,
+                        "target": _safe_browser_action_label(target),
+                        "controlled_test_site": True,
+                    },
+                )
+
+        def screenshot(page, image, stage, target, redacted):
+            if state() == "cancelled":
+                return
+            try:
+                shot_id = request.app.state.browser_screenshots.put(actor.user_id, task.id, image)
+            except ValueError:
+                append_event(
+                    session,
+                    task,
+                    "browser.screenshot_unavailable",
+                    {
+                        "path": page["path"],
+                        "reason": "frame_exceeded_safe_size",
+                    },
+                )
+                return
+            append_event(
+                session,
+                task,
+                "browser.screenshot_captured",
+                {
+                    "screenshot_id": shot_id,
+                    "title": page["title"],
+                    "path": page["path"],
+                    "url": page["url"],
+                    "stage": stage,
+                    "action": _safe_browser_action_label(target or "") or None,
+                    "redacted_regions": redacted,
+                    "retention": "temporary_memory",
+                },
+            )
+
+        try:
+            result = navigate_controlled_site(
+                request.app.state.agent_model,
+                values.objective,
+                fixture_dir,
+                control_state=state,
+                on_observation=observed,
+                on_action=action,
+                on_screenshot=screenshot,
+                max_actions=28,
+                timeout_seconds=180,
+                prepare_booking=True,
+            )
+        finally:
+            session.refresh(task)
+            task.browser_active = False
+            task.browser_paused = False
+            session.commit()
+            append_event(session, task, "browser.session_closed", {"controlled_test_site": True})
+        if state() == "cancelled":
+            return {"status": "cancelled", "simulated": True}
+        task.input_tokens += result.get("input_tokens", 0)
+        task.output_tokens += result.get("output_tokens", 0)
+        if result.get("status") != "prepared":
+            raise ValueError(f"movie_browser_{result.get('status', 'failed')}")
+        reservation = reserve_booking(
+            session,
+            user_id=actor.user_id,
+            task_id=task.id,
+            details=result["booking_details"],
+            objective=values.objective,
+        )
+        details = approval_view(reservation)
+        append_event(
+            session,
+            task,
+            "movie.booking_prepared",
+            {
+                "booking_ref": reservation.booking_ref,
+                "details": details,
+                "simulated": True,
+            },
+        )
+        return {
+            "status": "prepared",
+            "booking_ref": reservation.booking_ref,
+            "booking_details": details,
+            "source_title": result.get("source_title"),
+            "source_path": result.get("source_path"),
+            "verified": True,
+            "simulated": True,
+        }
+
+    registry["controlled_movie_booking"] = ToolSpec(
+        name="controlled_movie_booking",
+        description=(
+            "Search the synthetic movie ticket site using live DOM and accessible controls. "
+            "Choose a movie, theatre, date, showtime and seats from current availability, then "
+            "call this again only by using browser_prepare_booking on the on-page summary. "
+            "This prepares a synthetic booking; it never confirms or pays."
+        ),
+        input_model=ControlledBrowserResearchInput,
+        required_permissions=frozenset({"agent:use"}),
+        risk="read",
+        requires_approval=False,
+        handler=run_movie_browse,
+        verifier=lambda _values, result, _context: result.get("status") == "prepared",
+        simulated=True,
+    )
+
+    def confirm_movie_booking(values, context):
+        task = session.scalar(
+            select(TaskRecord).where(
+                TaskRecord.id == context.task_id, TaskRecord.user_id == context.user_id
+            )
+        )
+        reservation = find_reservation(
+            session, context.user_id, context.task_id, values.booking_ref
+        )
+        if task is None or reservation is None:
+            raise ValueError("movie_booking_not_found")
+        if reservation.status == "confirmed" and verify_confirmation(reservation):
+            return {
+                "status": "confirmed",
+                "simulated": True,
+                "verified": True,
+                "confirmation": reservation.confirmation,
+                "booking_details": approval_view(reservation),
+            }
+        if (
+            reservation.status != "prepared"
+            or reservation.expires_at.replace(tzinfo=UTC) <= utc_now()
+        ):
+            raise ValueError("movie_booking_reservation_expired")
+        if not approved_details_match(session, context.user_id, context.task_id, reservation):
+            raise ValueError("movie_booking_approval_mismatch")
+        reservation.status = "executing"
+        session.commit()
+        append_event(
+            session,
+            task,
+            "movie.booking_execution_started",
+            {
+                "booking_ref": reservation.booking_ref,
+                "simulated": True,
+            },
+        )
+        task.browser_active = True
+        session.commit()
+        execution_stage = "browser_open"
+
+        def confirm_observed(observation):
+            append_event(
+                session,
+                task,
+                "browser.page_observed",
+                {
+                    "title": observation["title"],
+                    "path": observation["path"],
+                    "url": observation["url"],
+                    "controlled_test_site": True,
+                },
+            )
+
+        def confirm_action(name, target, stage):
+            append_event(
+                session,
+                task,
+                f"browser.action_{stage}",
+                {
+                    "action": name,
+                    "target": _safe_browser_action_label(target),
+                    "controlled_test_site": True,
+                },
+            )
+
+        def confirm_screenshot(observation, image_data, stage, target, redacted):
+            try:
+                shot_id = request.app.state.browser_screenshots.put(
+                    actor.user_id, task.id, image_data
+                )
+            except ValueError:
+                append_event(
+                    session,
+                    task,
+                    "browser.screenshot_unavailable",
+                    {
+                        "path": observation["path"],
+                        "reason": "frame_exceeded_safe_size",
+                    },
+                )
+                return
+            append_event(
+                session,
+                task,
+                "browser.screenshot_captured",
+                {
+                    "screenshot_id": shot_id,
+                    "title": observation["title"],
+                    "path": observation["path"],
+                    "url": observation["url"],
+                    "stage": stage,
+                    "action": _safe_browser_action_label(target or "") or None,
+                    "redacted_regions": redacted,
+                    "retention": "temporary_memory",
+                },
+            )
+
+        try:
+            with ControlledBrowser(fixture_dir) as browser:
+                if task.cancellation_requested or task.status == "cancelled":
+                    reservation.status = "prepared"
+                    task.browser_active = False
+                    session.commit()
+                    return {"status": "cancelled", "simulated": True}
+                page = browser.open("/movies/checkout")
+                display = approval_view(reservation)
+                browser._page.evaluate(
+                    "details => window.asterLoadApprovedBooking(details)", display
+                )
+                execution_stage = "approval_confirmation_click"
+                before = browser.observe()
+                confirm_observed(before)
+                image, masked = browser.screenshot()
+                confirm_screenshot(before, image, "page", None, masked)
+                confirm_action("click", "Confirm simulated booking", "started")
+                browser._page.locator("button[data-aster-approval-required='true']").click()
+                confirm_action("click", "Confirm simulated booking", "completed")
+                page = browser.observe()
+                confirm_observed(page)
+                image, masked = browser.screenshot()
+                confirm_screenshot(page, image, "after_action", "Confirm simulated booking", masked)
+                confirmation = browser._page.evaluate("() => window.asterMovieConfirmation")
+                expected_code = f"ASTER-{reservation.booking_ref[:8].upper()}"
+                if (
+                    not isinstance(confirmation, dict)
+                    or confirmation.get("status") != "confirmed"
+                    or confirmation.get("booking_code") != expected_code
+                    or confirmation.get("details") != display
+                    or "Booking confirmed" not in page["text"]
+                ):
+                    raise MovieBookingOutcomeUnknown("movie_booking_outcome_unknown")
+            execution_stage = "persist_verified_confirmation"
+            session.refresh(reservation)
+            reservation.confirmation = {
+                "status": "confirmed",
+                "booking_code": expected_code,
+                "details": reservation.details,
+            }
+            reservation.status = "confirmed"
+            for claim in session.scalars(
+                select(MovieSeatClaimRecord).where(
+                    MovieSeatClaimRecord.reservation_id == reservation.id
+                )
+            ):
+                claim.expires_at = datetime.max.replace(tzinfo=UTC)
+            task.browser_active = False
+            session.commit()
+            if not verify_confirmation(reservation):
+                raise MovieBookingOutcomeUnknown("movie_booking_outcome_unknown")
+            append_event(
+                session,
+                task,
+                "movie.booking_verified",
+                {
+                    "booking_ref": reservation.booking_ref,
+                    "booking_code": expected_code,
+                    "simulated": True,
+                    "verified": True,
+                },
+            )
+            return {
+                "status": "confirmed",
+                "simulated": True,
+                "verified": True,
+                "confirmation": reservation.confirmation,
+                "booking_details": approval_view(reservation),
+                "note": "Synthetic booking only; no real booking or payment occurred.",
+            }
+        except MovieBookingOutcomeUnknown:
+            reservation.status = "outcome_unknown"
+            task.browser_active = False
+            session.commit()
+            raise
+        except Exception as exc:
+            trace = exc.__traceback__
+            while trace is not None and trace.tb_next is not None:
+                trace = trace.tb_next
+            location = (
+                f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}"
+                if trace is not None
+                else "unknown"
+            )
+            logger.warning(
+                f"synthetic movie action outcome uncertain at {execution_stage} "
+                f"({type(exc).__name__}, {location})",
+                extra={"task_id": task.id},
+            )
+            session.refresh(reservation)
+            if reservation.status == "executing":
+                reservation.status = "outcome_unknown"
+                task.browser_active = False
+                session.commit()
+                raise MovieBookingOutcomeUnknown("movie_booking_outcome_unknown") from exc
+            task.browser_active = False
+            session.commit()
+            raise
+
+    registry["movie_booking_confirm"] = ToolSpec(
+        name="movie_booking_confirm",
+        description=(
+            "Request approval to complete the exact synthetic movie booking returned by "
+            "controlled_movie_booking. Never change seats, price or show after approval."
+        ),
+        input_model=MovieBookingConfirmInput,
+        required_permissions=frozenset({"agent:use"}),
+        risk="sensitive",
+        requires_approval=True,
+        handler=confirm_movie_booking,
+        verifier=lambda _values, result, _context: (
+            result.get("status") == "confirmed" and result.get("verified") is True
+        ),
+        simulated=True,
     )
     return actor, registry
 
@@ -604,6 +982,7 @@ def approval_decision(
 ):
     actor, registry = _calendar_context(actor, request, session)
     actor, registry = _gmail_context(actor, request, session, registry)
+    actor, registry = _browser_context(actor, request, session, registry)
     return decide_approval(
         session,
         actor,
@@ -687,6 +1066,66 @@ def reconcile_gmail_send(
     )
     append_event(session, task, "task.completed", task.result)
     return task_snapshot(session, task, settings).model_dump(mode="json")
+
+
+@v1.post("/tasks/{task_id}/movie-booking/reconcile", response_model=TaskSnapshot)
+def reconcile_movie_booking(
+    task_id: str,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    from aster_backend.movie_booking import verify_confirmation
+
+    task = _get_task(session, task_id, actor.user_id)
+    reservation = session.scalar(
+        select(MovieBookingReservationRecord).where(
+            MovieBookingReservationRecord.user_id == actor.user_id,
+            MovieBookingReservationRecord.task_id == task.id,
+        )
+    )
+    if reservation is None:
+        raise HTTPException(404, detail={"code": "movie_booking_not_found"})
+    if verify_confirmation(reservation):
+        task.status = "completed"
+        task.error_code = None
+        task.result = {
+            "verified": True,
+            "simulated": True,
+            "tool": "movie_booking_confirm",
+            "output": {
+                "status": "confirmed",
+                "verified": True,
+                "confirmation": reservation.confirmation,
+                "note": "Synthetic booking only; no real booking or payment occurred.",
+            },
+        }
+        append_event(
+            session,
+            task,
+            "movie.booking_reconciled",
+            {
+                "booking_ref": reservation.booking_ref,
+                "verified": True,
+            },
+        )
+        append_event(session, task, "task.completed", task.result)
+    else:
+        task.status = "outcome_unknown"
+        task.error_code = "movie_booking_outcome_unknown"
+        if reservation.status == "executing":
+            reservation.status = "outcome_unknown"
+        append_event(
+            session,
+            task,
+            "movie.booking_reconciliation_pending",
+            {
+                "booking_ref": reservation.booking_ref,
+                "retry_safe": False,
+                "message": "No durable confirmation was found. The booking was not repeated.",
+            },
+        )
+    return task_snapshot(session, task, request.app.state.settings)
 
 
 @v1.post("/events/ticket", response_model=EventTicketResponse)

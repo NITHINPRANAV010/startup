@@ -156,3 +156,52 @@ class GmailExecutionReservation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
+
+
+class MovieBookingReservationRecord(Base):
+    """A user-owned, approval-bound reservation in the synthetic booking site."""
+
+    __tablename__ = "movie_booking_reservations"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fingerprint"),
+        UniqueConstraint("booking_ref"),
+        UniqueConstraint("task_id"),
+        Index("ix_movie_bookings_user_state", "user_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    booking_ref: Mapped[str] = mapped_column(String(40), nullable=False)
+    fingerprint: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="prepared")
+    show_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    seat_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False)
+    confirmation: Mapped[dict | None] = mapped_column(JSON)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class MovieSeatClaimRecord(Base):
+    """Atomic per-user seat holds for pending approvals and completed simulations."""
+
+    __tablename__ = "movie_seat_claims"
+    __table_args__ = (
+        UniqueConstraint("user_id", "show_id", "seat_id"),
+        Index("ix_movie_seat_claims_reservation", "reservation_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    reservation_id: Mapped[str] = mapped_column(
+        ForeignKey("movie_booking_reservations.id", ondelete="CASCADE"), nullable=False
+    )
+    show_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    seat_id: Mapped[str] = mapped_column(String(8), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
