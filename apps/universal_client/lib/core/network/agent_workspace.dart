@@ -181,10 +181,39 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       return;
     }
     state = AsyncData(previous.copyWith(submitting: true, clearMessage: true));
+    final requestId = createRequestId();
+    var finished = false;
+    var discovering = false;
+    Timer? discovery;
+    discovery = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (finished || discovering || _disposed) return;
+      discovering = true;
+      try {
+        final tasks = await _api.getTasks();
+        final matches = tasks.where(
+          (task) => task.clientRequestId == requestId,
+        );
+        if (matches.isNotEmpty && !finished && !_disposed) {
+          final task = matches.first;
+          discovery?.cancel();
+          final loaded = await _load(current: task);
+          if (!finished && !_disposed) {
+            state = AsyncData(loaded);
+            unawaited(_subscribe(task.id, task.sequence));
+          }
+        }
+      } catch (_) {
+        // The original command response remains authoritative.
+      } finally {
+        discovering = false;
+      }
+    });
     try {
       final task = await _api.submitCommand(
-        CommandRequest(command: command, requestId: createRequestId()),
+        CommandRequest(command: command, requestId: requestId),
       );
+      finished = true;
+      discovery.cancel();
       final refreshed = await _load(
         current: task,
         preserveResponseSummary: true,
@@ -192,6 +221,8 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       state = AsyncData(refreshed);
       unawaited(_subscribe(task.id, task.sequence));
     } on DioException catch (error) {
+      finished = true;
+      discovery.cancel();
       state = AsyncData(
         previous.copyWith(
           submitting: false,
@@ -199,6 +230,8 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
         ),
       );
     } catch (_) {
+      finished = true;
+      discovery.cancel();
       state = AsyncData(
         previous.copyWith(
           submitting: false,

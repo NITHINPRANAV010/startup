@@ -175,6 +175,11 @@ class _ActivityRow extends StatelessWidget {
       '${event.data['tool'] ?? 'Registered tool'} returned a result.',
       AppTokens.forest,
     ),
+    'browser.page_observed' => (
+      'Controlled browser visited',
+      '${event.data['title'] ?? 'Page'} · ${event.data['path'] ?? '/'}',
+      AppTokens.forest,
+    ),
     'approval.required' => (
       'Approval requested',
       '${event.data['action'] ?? 'Sensitive action'} is waiting for your decision.',

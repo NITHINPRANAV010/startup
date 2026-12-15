@@ -157,6 +157,7 @@ def task_snapshot(
         )
     return TaskSnapshot(
         task_id=task.id,
+        client_request_id=task.client_request_id,
         command=task.command,
         status=task.status,
         sequence=task.sequence,
@@ -343,6 +344,9 @@ def start_task(
                         {"tool": spec.name, "simulated": spec.simulated},
                     )
                     result = spec.handler(arguments, ToolContext(actor.user_id, task.id))
+                    session.refresh(task)
+                    if task.status == "cancelled" or task.cancellation_requested:
+                        return task_snapshot(session, task, settings)
                     if not spec.verifier(arguments, result, ToolContext(actor.user_id, task.id)):
                         raise ValueError("tool_verification_failed")
                     task.simulated = (
@@ -359,6 +363,22 @@ def start_task(
                         "tool.completed",
                         {"tool": spec.name, "result": audit_result, "simulated": task.simulated},
                     )
+                    if spec.name == "controlled_browser_research":
+                        task.selected_tools = selected_names
+                        task.status = "completed"
+                        task.summary = result["answer"]
+                        task.result = {
+                            "message": result["answer"],
+                            "verified": True,
+                            "simulated": task.simulated,
+                            "tool": spec.name,
+                            "source_title": result["source_title"],
+                            "source_path": result["source_path"],
+                            "source_text": result["source_text"],
+                            "controlled_test_site": True,
+                        }
+                        append_event(session, task, "task.completed", task.result)
+                        return task_snapshot(session, task, settings)
                     read_executed = True
                     break
                 if spec.requires_approval:

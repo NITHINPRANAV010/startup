@@ -1,7 +1,9 @@
 import asyncio
 import base64
+import os
 from dataclasses import replace
 from datetime import UTC
+from pathlib import Path
 
 from fastapi import (
     APIRouter,
@@ -12,6 +14,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -58,11 +61,81 @@ from aster_backend.tools import (
     GmailReadThreadInput,
     GmailSearchInput,
     ToolContext,
+    ToolInput,
     ToolSpec,
 )
 
 router = APIRouter()
 v1 = APIRouter(prefix="/api/v1")
+
+
+class ControlledBrowserResearchInput(ToolInput):
+    objective: str = Field(min_length=1, max_length=1000)
+
+
+def _browser_context(actor: Actor, request: Request, session: Session, registry):
+    settings = request.app.state.settings
+    if not settings.enable_controlled_browser or "agent:use" not in actor.permissions:
+        return actor, registry
+    from aster_backend.browser_lab import navigate_controlled_site
+
+    fixture_dir = Path(__file__).resolve().parents[2] / "tests" / "browser_fixture"
+    local_browsers = Path(__file__).resolve().parents[2] / "data" / "playwright-browsers"
+    if local_browsers.is_dir():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(local_browsers))
+
+    def run_browser(values, context):
+        task = _get_task(session, context.task_id, context.user_id)
+
+        def is_cancelled():
+            session.refresh(task)
+            return task.status == "cancelled" or task.cancellation_requested
+
+        def observed(page):
+            if is_cancelled():
+                return
+            append_event(
+                session,
+                task,
+                "browser.page_observed",
+                {
+                    "title": page["title"],
+                    "path": page["path"],
+                    "controlled_test_site": True,
+                },
+            )
+
+        result = navigate_controlled_site(
+            request.app.state.agent_model,
+            values.objective,
+            fixture_dir,
+            cancelled=is_cancelled,
+            on_observation=observed,
+            timeout_seconds=90,
+        )
+        if is_cancelled():
+            return {"status": "cancelled", "verified": False, "simulated": False}
+        task.input_tokens += result.get("input_tokens", 0)
+        task.output_tokens += result.get("output_tokens", 0)
+        session.commit()
+        return {**result, "simulated": False, "controlled_test_site": True}
+
+    registry = dict(registry)
+    registry["controlled_browser_research"] = ToolSpec(
+        name="controlled_browser_research",
+        description=(
+            "Research information on the controlled test website only. "
+            "The browser navigates pages and returns an exact, page-verified quote."
+        ),
+        input_model=ControlledBrowserResearchInput,
+        required_permissions=frozenset({"agent:use"}),
+        risk="read",
+        requires_approval=False,
+        handler=run_browser,
+        verifier=lambda _values, result, _context: result.get("status") == "verified",
+        simulated=False,
+    )
+    return actor, registry
 
 
 def _calendar_context(actor: Actor, request: Request, session: Session):
@@ -232,6 +305,7 @@ def submit_command(
 ):
     actor, registry = _calendar_context(actor, request, session)
     actor, registry = _gmail_context(actor, request, session, registry)
+    actor, registry = _browser_context(actor, request, session, registry)
     return start_task(
         session, actor, body, request.app.state.agent_model, registry, request.app.state.settings
     )

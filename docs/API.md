@@ -31,6 +31,8 @@ FastAPI is the only authority for tasks and external actions. Use versioned REST
 
 Command submission currently plans and returns a task snapshot synchronously; the event stream supports replay and later live updates. Approval decisions carry the decision and an idempotency key. The backend binds an approval to user, action parameters, and expiry, then revalidates all three before execution. A materially changed action requires a new approval. Calendar event proposals must be based on the task’s persisted availability result.
 
+For controlled browser tasks, `client_request_id` is also returned in task snapshots so an authenticated client can discover the task while its command request is still running. When explicitly enabled, the model may select `controlled_browser_research`; `browser.page_observed` events record actual controlled-site page titles and paths. The completed result contains a quote checked against the observed page, its source and an explicit controlled-site label. Cancellation and the browser deadline are checked between operations; they do not interrupt an in-flight model or browser call.
+
 ## Typed client models
 
 Start with `CommandRequest`, `TaskSnapshot`, `TaskStep`, `ApprovalRequest`, `ApprovalDecision`, and `CalendarEventPreview`. Model agent output as a discriminated set of recognized blocks: text, plan, progress, approval, Calendar preview, result, and error. Unknown block kinds must be safely ignored or rendered as a generic unsupported item, never executed.

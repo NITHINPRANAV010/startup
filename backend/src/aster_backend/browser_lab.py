@@ -35,6 +35,13 @@ class ObservePage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class FinishResearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: str = Field(
+        min_length=1, max_length=500, description="Exact answer quoted from the observed page"
+    )
+
+
 class ControlledBrowser:
     """A fresh Chromium context restricted to locally fulfilled fixture pages."""
 
@@ -101,6 +108,7 @@ class ControlledBrowser:
         )
         return {
             "title": self._page.title()[:200],
+            "path": urlsplit(self._page.url).path,
             "text": self._page.locator("body").inner_text()[:4000],
             "links": links[:30],
             "untrusted_page_content": True,
@@ -113,6 +121,7 @@ def navigate_controlled_site(
     fixture_dir: Path,
     *,
     cancelled: Callable[[], bool] = lambda: False,
+    on_observation: Callable[[dict], None] = lambda _: None,
     max_actions: int = 6,
     timeout_seconds: int = 45,
 ):
@@ -128,6 +137,11 @@ def navigate_controlled_site(
             "description": "Read the current test page and its available links.",
             "parameters": ObservePage.model_json_schema(),
         },
+        {
+            "name": "browser_finish",
+            "description": "Finish only by quoting the exact answer from the current page text.",
+            "parameters": FinishResearch.model_json_schema(),
+        },
     ]
     deadline = time.monotonic() + timeout_seconds
     observations = []
@@ -135,6 +149,7 @@ def navigate_controlled_site(
     visited = set()
     with ControlledBrowser(fixture_dir) as browser:
         observations.append({"tool": "browser_open", "result": browser.open("/")})
+        on_observation(observations[-1]["result"])
         for _ in range(max_actions):
             if cancelled():
                 return {"status": "cancelled", **usage}
@@ -145,14 +160,25 @@ def navigate_controlled_site(
             usage["output_tokens"] += turn.output_tokens
             if not turn.tool_calls:
                 return {
-                    "status": "answer_proposed",
-                    "answer": turn.text,
-                    "observations": observations,
+                    "status": "verification_required",
                     **usage,
                 }
             if len(turn.tool_calls) != 1:
                 return {"status": "invalid_action", **usage}
             call = turn.tool_calls[0]
+            if call.name == "browser_finish":
+                args = FinishResearch.model_validate(call.arguments)
+                current = browser.observe()
+                if args.answer not in current["text"]:
+                    return {"status": "evidence_mismatch", **usage}
+                return {
+                    "status": "verified",
+                    "answer": args.answer,
+                    "source_title": current["title"],
+                    "source_path": current["path"],
+                    "source_text": current["text"],
+                    **usage,
+                }
             if call.name == "browser_open":
                 args = OpenPage.model_validate(call.arguments)
                 links = observations[-1]["result"].get("links", [])
@@ -166,4 +192,5 @@ def navigate_controlled_site(
             else:
                 return {"status": "invalid_action", **usage}
             observations.append({"tool": call.name, "result": result})
+            on_observation(result)
     return {"status": "action_limit", **usage}

@@ -33,6 +33,7 @@ class ApprovalSummary(BaseModel):
 
 class TaskSnapshot(BaseModel):
     task_id: str
+    client_request_id: str = ""
     command: str
     status: str
     sequence: int

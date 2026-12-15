@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     oauth_token_encryption_key: str | None = None
     gmail_content_to_gemini_enabled: bool = False
     gmail_send_enabled: bool = False
+    enable_controlled_browser: bool = False
     gmail_synthetic_test_only: bool = True
     gmail_synthetic_test_label: str = "ASTER_SYNTHETIC_TEST"
     gmail_synthetic_test_marker: str = "ASTER_SYNTHETIC_TEST"

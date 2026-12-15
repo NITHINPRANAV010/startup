@@ -46,6 +46,7 @@ void main() {
     test('task snapshots decode status and ordered steps', () {
       final snapshot = TaskSnapshot.fromJson({
         'task_id': 'task-1',
+        'client_request_id': 'request-live-1',
         'command': 'Create a kickoff event',
         'status': 'waiting_for_approval',
         'sequence': 4,
@@ -56,6 +57,8 @@ void main() {
 
       expect(snapshot.status, TaskStatus.waitingForApproval);
       expect(snapshot.sequence, 4);
+      expect(snapshot.clientRequestId, 'request-live-1');
+      expect(snapshot.copyWith().clientRequestId, 'request-live-1');
       expect(snapshot.steps.single.title, 'Plan');
       expect(snapshot.toJson()['status'], 'waiting_for_approval');
     });

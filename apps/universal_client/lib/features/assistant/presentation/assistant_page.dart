@@ -394,6 +394,14 @@ class _TaskWorkflow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final browserEvents =
+        (ref.watch(agentWorkspaceProvider).asData?.value.events ?? const [])
+            .where(
+              (event) =>
+                  event.taskId == task.id &&
+                  event.type == 'browser.page_observed',
+            )
+            .toList();
     final event = task.approval?.action == 'calendar_create_event'
         ? CalendarEventPreview.fromAction(task.approval!.parameters)
         : null;
@@ -460,6 +468,25 @@ class _TaskWorkflow extends ConsumerWidget {
                   simulated: task.simulated,
                 ),
               ],
+              if (browserEvents.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                SurfaceCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Controlled browser activity',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      ...browserEvents.map(
+                        (e) => Text(
+                          '${e.data['title'] ?? 'Page'} · ${e.data['path'] ?? '/'}',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (task.status == TaskStatus.waitingForApproval &&
                   task.approval != null) ...[
                 const SizedBox(height: 10),
@@ -509,6 +536,14 @@ class _TaskWorkflow extends ConsumerWidget {
                   verified: task.result!['verified'] == true,
                   simulated: task.simulated,
                 ),
+                if (task.result!['controlled_test_site'] == true)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Source: ${task.result!['source_title']} · ${task.result!['source_path']}\n${task.result!['source_text']}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
               ],
               if (task.errorCode != null) ...[
                 const SizedBox(height: 10),

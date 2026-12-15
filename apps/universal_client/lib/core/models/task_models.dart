@@ -170,6 +170,7 @@ class TaskSnapshot {
     required this.status,
     required this.sequence,
     required this.steps,
+    this.clientRequestId = '',
     this.summary,
     this.selectedTools = const [],
     this.result,
@@ -184,6 +185,7 @@ class TaskSnapshot {
   });
 
   final String id;
+  final String clientRequestId;
   final String command;
   final TaskStatus status;
   final int sequence;
@@ -213,6 +215,7 @@ class TaskSnapshot {
         .toList(growable: false);
     return TaskSnapshot(
       id: json['task_id'] as String? ?? '',
+      clientRequestId: json['client_request_id'] as String? ?? '',
       command: json['command'] as String? ?? '',
       status: status,
       sequence: json['sequence'] as int? ?? 0,
@@ -237,6 +240,7 @@ class TaskSnapshot {
 
   TaskSnapshot copyWith({String? summary}) => TaskSnapshot(
     id: id,
+    clientRequestId: clientRequestId,
     command: command,
     status: status,
     sequence: sequence,
@@ -256,6 +260,7 @@ class TaskSnapshot {
 
   Map<String, Object?> toJson() => {
     'task_id': id,
+    'client_request_id': clientRequestId,
     'command': command,
     'status': _toApiName(status.name),
     'sequence': sequence,
