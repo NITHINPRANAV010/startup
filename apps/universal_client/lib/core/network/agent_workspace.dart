@@ -90,17 +90,54 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
   late ApiClient _api;
   WebSocketChannel? _channel;
   StreamSubscription<Object?>? _subscription;
+  Timer? _offlineRetryTimer;
   bool _disposed = false;
+  bool _retryInProgress = false;
 
   @override
   Future<AgentWorkspaceState> build() async {
     _api = ref.watch(apiClientProvider);
     ref.onDispose(() {
       _disposed = true;
+      _offlineRetryTimer?.cancel();
       _subscription?.cancel();
       _channel?.sink.close();
     });
-    return _load();
+    final initial = await _load();
+    _scheduleOfflineRetry(initial);
+    return initial;
+  }
+
+  void _scheduleOfflineRetry(AgentWorkspaceState value) {
+    if (_disposed) return;
+    if (value.backendOnline) {
+      _offlineRetryTimer?.cancel();
+      _offlineRetryTimer = null;
+      return;
+    }
+    if (_offlineRetryTimer != null) return;
+    _offlineRetryTimer = Timer(const Duration(seconds: 3), () {
+      _offlineRetryTimer = null;
+      unawaited(_retryBackendConnection());
+    });
+  }
+
+  Future<void> _retryBackendConnection() async {
+    if (_disposed || _retryInProgress) return;
+    final previous = state.asData?.value;
+    if (previous == null || previous.backendOnline) return;
+    _retryInProgress = true;
+    try {
+      final refreshed = await _load(
+        current: previous.currentTask,
+        priorBrowserImages: previous.browserImages,
+      );
+      if (_disposed) return;
+      state = AsyncData(refreshed);
+      _scheduleOfflineRetry(refreshed);
+    } finally {
+      _retryInProgress = false;
+    }
   }
 
   Future<AgentWorkspaceState> _load({
@@ -131,18 +168,20 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
           preserveResponseSummary && current?.summary != null && fetched != null
           ? fetched.copyWith(summary: current!.summary)
           : fetched;
-      final allScreenshotEvents =
-          selected == null
-                ? const <TaskEventEnvelope>[]
-                : events
-                      .where(
-                        (event) =>
-                            event.taskId == selected.id &&
-                            event.type == 'browser.screenshot_captured' &&
-                            event.data['screenshot_id'] is String,
-                      )
-                      .toList()
-            ..sort((left, right) => left.sequence.compareTo(right.sequence));
+      final allScreenshotEvents = <TaskEventEnvelope>[];
+      if (selected != null) {
+        allScreenshotEvents.addAll(
+          events.where(
+            (event) =>
+                event.taskId == selected.id &&
+                event.type == 'browser.screenshot_captured' &&
+                event.data['screenshot_id'] is String,
+          ),
+        );
+      }
+      allScreenshotEvents.sort(
+        (left, right) => left.sequence.compareTo(right.sequence),
+      );
       final screenshotEvents = allScreenshotEvents.reversed
           .take(8)
           .toList()
@@ -208,9 +247,9 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     final current = state.asData?.value.currentTask;
     final images = state.asData?.value.browserImages;
     state = const AsyncLoading();
-    state = AsyncData(
-      await _load(current: current, priorBrowserImages: images),
-    );
+    final refreshed = await _load(current: current, priorBrowserImages: images);
+    state = AsyncData(refreshed);
+    _scheduleOfflineRetry(refreshed);
   }
 
   Future<void> submitCommand(String command) async {
