@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
+from aster_backend.browser_workspace import BrowserScreenshotStore
 from aster_backend.config import Settings, get_settings
 from aster_backend.db import create_database_engine, run_migrations
 from aster_backend.google_oauth_api import gmail_router
@@ -81,6 +82,7 @@ def create_app(
 ) -> FastAPI:
     configure_logging()
     settings = settings or get_settings()
+    owns_engine = database_engine is None
     engine = database_engine or create_database_engine(settings.database_url)
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
@@ -113,6 +115,24 @@ def create_app(
                 )
             ).all()
             for task in interrupted:
+                if task.browser_active:
+                    task.status = "failed"
+                    task.error_code = "browser_interrupted"
+                    task.browser_active = False
+                    task.browser_paused = False
+                    append_event(
+                        session,
+                        task,
+                        "task.failed",
+                        {
+                            "code": task.error_code,
+                            "message": (
+                                "The browser session closed during restart; submit the task "
+                                "again if needed."
+                            ),
+                        },
+                    )
+                    continue
                 gmail_approval = session.scalar(
                     select(ApprovalRecord).where(
                         ApprovalRecord.task_id == task.id,
@@ -146,7 +166,8 @@ def create_app(
                 await payload_cleaner
             except asyncio.CancelledError:
                 pass
-            engine.dispose()
+            if owns_engine:
+                engine.dispose()
 
     app = FastAPI(
         title="Aster Agent API",
@@ -157,6 +178,7 @@ def create_app(
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.agent_model = model
+    app.state.browser_screenshots = BrowserScreenshotStore()
     app.state.tool_registry = build_tool_registry()
     app.add_middleware(
         CORSMiddleware,

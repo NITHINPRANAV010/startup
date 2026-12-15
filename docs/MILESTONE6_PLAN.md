@@ -1,6 +1,6 @@
 # Milestone 6: Autonomous Browser Use — proposed plan
 
-Status: proposal for approval. Do not implement until approved. Gmail sending remains disabled while its historical safety restriction is unresolved.
+Status: approved. Milestone 6A is complete and user-accepted; Milestone 6B is the active implementation. Gmail sending remains disabled while its historical safety restriction is unresolved.
 
 ## Goal and boundaries
 
@@ -28,6 +28,8 @@ A user asks Aster to complete a website task. The backend plans, opens an isolat
 3. **Approval slice:** complete a reversible form on a controlled local test site. Bind approval to a preview; test changed fields, expiry, cancellation, concurrent requests, restart and readback.
 4. **Real-site pilot:** with explicit user authorization, test one low-risk workflow on a supported site. Record independent outcome evidence; do not use purchases or payments.
 5. **Hardening:** evaluate adversarial prompt injection, redirects, session isolation, trace redaction, browser crashes, slow sites, accessibility and costs before widening access.
+
+Milestone 6A delivered the authenticated controlled-site read-only slice. Milestone 6B adds accessible DOM actions, conditional screenshot understanding, live redacted frames and cooperative browser controls. External-site browsing, user browser profiles, login handoff, uploads/downloads, purchases, and other consequential actions remain out of scope until separately reviewed.
 
 ## Costs and acceptance
 

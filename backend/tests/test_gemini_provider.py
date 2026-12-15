@@ -186,3 +186,55 @@ def test_gemini_parses_structured_candidate_parts_without_text_convenience_prope
     assert turn.tool_calls[0].arguments == {"date": "2026-12-14", "time_window": "evening"}
     assert turn.input_tokens == 20
     assert turn.output_tokens == 10
+
+
+def test_gemini_multimodal_turn_sends_only_the_provided_redacted_jpeg():
+    image = b"\xff\xd8synthetic-redacted-frame\xff\xd9"
+    captured = {}
+    call = SimpleNamespace(name="browser_observe", args={})
+    response = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(parts=[SimpleNamespace(text=None, function_call=call)])
+            )
+        ],
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=31,
+            candidates_token_count=7,
+            thoughts_token_count=0,
+        ),
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured.update(kwargs)
+            return response
+
+    model = GeminiFunctionCallingModel("test-key", "test-model")
+    model._client = SimpleNamespace(models=FakeModels())
+    turn = model.next_turn_with_image(
+        "Describe the screenshot",
+        [
+            {
+                "name": "browser_observe",
+                "description": "Observe the controlled test page.",
+                "parameters": {"type": "OBJECT", "properties": {}},
+            }
+        ],
+        [],
+        image,
+        "image/jpeg",
+    )
+
+    parts = captured["contents"][0].parts
+    assert parts[1].inline_data.data == image
+    assert parts[1].inline_data.mime_type == "image/jpeg"
+    assert turn.tool_calls[0].name == "browser_observe"
+    assert turn.input_tokens == 31
+
+
+def test_gemini_multimodal_input_rejects_other_mime_types():
+    model = GeminiFunctionCallingModel("test-key", "test-model")
+
+    with pytest.raises(ValueError, match="browser_visual_observation_invalid"):
+        model.next_turn_with_image("Visual task", [], [], b"not-an-image", "image/png")

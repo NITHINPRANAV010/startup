@@ -13,6 +13,8 @@
 
 ## Dependency policy
 
+The controlled browser remains in FastAPI. Flutter receives the same authenticated task events and redacted image frames on Web, Android, Windows, iOS, macOS, and Linux; it does not start a local browser or implement platform-specific navigation logic. Native build toolchain limitations listed below are unchanged.
+
 Resolved dependencies with Flutter 3.50.3 / Dart 3.14.3: `flutter_riverpod` 3.5.0, `go_router` 18.2.0, and `dio` 5.11.1. The package registries list these cross-platform packages; `flutter pub get`, analysis, tests, and Web compilation succeeded here. [Riverpod](https://pub.dev/packages/flutter_riverpod), [GoRouter](https://pub.dev/packages/go_router), [Dio](https://pub.dev/packages/dio)
 
 The client uses a centralized Dio provider and hand-written typed models for commands, task snapshots, approvals, Calendar previews, and task events. Add auth, storage, voice, notification, or Bluetooth plugins only after checking each target's behavior. Keep platform capabilities behind interfaces and show a clear fallback when unavailable.

@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:universal_agentic_ai/app/aster_app.dart';
 import 'package:universal_agentic_ai/core/network/agent_workspace.dart';
+import 'package:universal_agentic_ai/core/models/task_models.dart';
 import 'package:universal_agentic_ai/features/assistant/presentation/agent_blocks.dart';
+import 'package:universal_agentic_ai/features/assistant/presentation/browser_workspace_panel.dart';
 import 'package:universal_agentic_ai/features/integrations/presentation/integrations_page.dart';
 
 class _TestWorkspaceController extends AgentWorkspaceController {
@@ -24,6 +26,85 @@ Widget _testApp() => ProviderScope(
 );
 
 void main() {
+  testWidgets(
+    'mobile browser preview shows real activity and control actions',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var paused = false;
+      var stopped = false;
+      final task = TaskSnapshot(
+        id: 'browser-task',
+        command: 'Find information on the controlled site',
+        status: TaskStatus.executing,
+        sequence: 5,
+        steps: const [],
+        browserActive: true,
+      );
+      final events = [
+        TaskEventEnvelope(
+          eventId: 'browser-event-1',
+          taskId: task.id,
+          sequence: 4,
+          occurredAt: DateTime.utc(2026, 12, 15),
+          type: 'browser.page_observed',
+          data: const {
+            'title': 'Library services',
+            'path': '/library',
+            'url': 'https://aster-test.invalid/library',
+          },
+        ),
+        TaskEventEnvelope(
+          eventId: 'browser-event-2',
+          taskId: task.id,
+          sequence: 5,
+          occurredAt: DateTime.utc(2026, 12, 15),
+          type: 'browser.action_completed',
+          data: const {'action': 'click', 'target': 'Opening hours'},
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                BrowserWorkspacePanel(
+                  task: task,
+                  events: events,
+                  images: const {},
+                  compact: true,
+                  onPause: () => paused = true,
+                  onResume: () => paused = false,
+                  onStop: () => stopped = true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Live browser workspace'), findsOneWidget);
+      expect(find.text('Library services'), findsOneWidget);
+      expect(find.textContaining('Click completed'), findsOneWidget);
+      expect(find.text('Waiting for the first browser frame…'), findsOneWidget);
+
+      await tester.tap(find.text('Pause'));
+      expect(paused, isTrue);
+      await tester.tap(find.text('Stop'));
+      expect(stopped, isTrue);
+
+      await tester.tap(find.byTooltip('Expand browser workspace'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Browser workspace'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'Gmail integration clearly states consent and synthetic-only use',
     (tester) async {

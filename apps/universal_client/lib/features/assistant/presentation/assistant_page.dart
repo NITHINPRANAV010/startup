@@ -7,6 +7,7 @@ import '../../../core/network/agent_workspace.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/surface_card.dart';
 import 'agent_blocks.dart';
+import 'browser_workspace_panel.dart';
 
 class AssistantPage extends ConsumerStatefulWidget {
   const AssistantPage({super.key});
@@ -38,6 +39,16 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     final task = workspace?.currentTask;
     return LayoutBuilder(
       builder: (context, constraints) {
+        final browserTask =
+            task != null &&
+            (task.browserActive ||
+                task.selectedTools.contains('controlled_browser_research') ||
+                (workspace?.events.any(
+                      (event) =>
+                          event.taskId == task.id &&
+                          event.type.startsWith('browser.'),
+                    ) ??
+                    false));
         final wide = constraints.maxWidth >= 1100 && task != null;
         final content = _AssistantContent(
           controller: _controller,
@@ -75,13 +86,32 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                       ),
                       approve: false,
                     ),
+          inlineBrowserWorkspace: !wide,
         );
         if (!wide) return content;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: content),
-            SizedBox(width: 300, child: _ExecutionContextPanel(task: task)),
+            Expanded(flex: browserTask ? 6 : 1, child: content),
+            if (browserTask)
+              Expanded(
+                flex: 5,
+                child: BrowserWorkspacePanel(
+                  task: task,
+                  events: workspace?.events ?? const [],
+                  images: workspace?.browserImages ?? const {},
+                  onPause: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .controlBrowser(task.id, pause: true),
+                  onResume: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .controlBrowser(task.id, pause: false),
+                  onStop: () =>
+                      ref.read(agentWorkspaceProvider.notifier).cancel(task.id),
+                ),
+              )
+            else
+              SizedBox(width: 300, child: _ExecutionContextPanel(task: task)),
           ],
         );
       },
@@ -98,6 +128,7 @@ class _AssistantContent extends StatelessWidget {
     required this.onRefresh,
     required this.onApprove,
     required this.onReject,
+    required this.inlineBrowserWorkspace,
   });
 
   final TextEditingController controller;
@@ -107,6 +138,7 @@ class _AssistantContent extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback? onApprove;
   final VoidCallback? onReject;
+  final bool inlineBrowserWorkspace;
 
   @override
   Widget build(BuildContext context) {
@@ -233,6 +265,7 @@ class _AssistantContent extends StatelessWidget {
                   approvalBusy: workspace?.refreshing == true,
                   onApprove: onApprove,
                   onReject: onReject,
+                  inlineBrowserWorkspace: inlineBrowserWorkspace,
                 ),
             ],
           ),
@@ -385,12 +418,14 @@ class _TaskWorkflow extends ConsumerWidget {
     required this.approvalBusy,
     required this.onApprove,
     required this.onReject,
+    required this.inlineBrowserWorkspace,
   });
 
   final TaskSnapshot task;
   final bool approvalBusy;
   final VoidCallback? onApprove;
   final VoidCallback? onReject;
+  final bool inlineBrowserWorkspace;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -398,10 +433,14 @@ class _TaskWorkflow extends ConsumerWidget {
         (ref.watch(agentWorkspaceProvider).asData?.value.events ?? const [])
             .where(
               (event) =>
-                  event.taskId == task.id &&
-                  event.type == 'browser.page_observed',
+                  event.taskId == task.id && event.type.startsWith('browser.'),
             )
             .toList();
+    final workspace = ref.watch(agentWorkspaceProvider).asData?.value;
+    final browserTask =
+        task.browserActive ||
+        task.selectedTools.contains('controlled_browser_research') ||
+        browserEvents.isNotEmpty;
     final event = task.approval?.action == 'calendar_create_event'
         ? CalendarEventPreview.fromAction(task.approval!.parameters)
         : null;
@@ -468,25 +507,21 @@ class _TaskWorkflow extends ConsumerWidget {
                   simulated: task.simulated,
                 ),
               ],
-              if (browserEvents.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                SurfaceCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Controlled browser activity',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      ...browserEvents.map(
-                        (e) => Text(
-                          '${e.data['title'] ?? 'Page'} · ${e.data['path'] ?? '/'}',
-                        ),
-                      ),
-                    ],
-                  ),
+              if (browserTask && inlineBrowserWorkspace)
+                BrowserWorkspacePanel(
+                  task: task,
+                  events: workspace?.events ?? const [],
+                  images: workspace?.browserImages ?? const {},
+                  compact: true,
+                  onPause: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .controlBrowser(task.id, pause: true),
+                  onResume: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .controlBrowser(task.id, pause: false),
+                  onStop: () =>
+                      ref.read(agentWorkspaceProvider.notifier).cancel(task.id),
                 ),
-              ],
               if (task.status == TaskStatus.waitingForApproval &&
                   task.approval != null) ...[
                 const SizedBox(height: 10),
@@ -574,12 +609,13 @@ class _TaskWorkflow extends ConsumerWidget {
                     ),
                   ),
               ],
-              if (!{
-                'completed',
-                'failed',
-                'cancelled',
-                'rejected',
-              }.contains(_statusName(task.status))) ...[
+              if (!browserTask &&
+                  !{
+                    'completed',
+                    'failed',
+                    'cancelled',
+                    'rejected',
+                  }.contains(_statusName(task.status))) ...[
                 const SizedBox(height: 8),
                 Align(
                   alignment: Alignment.centerRight,

@@ -29,6 +29,13 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 - Run `dart format`, `flutter analyze`, tests, and available platform builds for implementation milestones. Report unavailable toolchains and blocked targets accurately.
 - Prefer simple, affordable implementations. Do not introduce multiple agents, vector databases, extra services, or empty modules without a demonstrated need.
 
+## Current milestone status
+
+- Milestone 6A controlled-site browser integration is complete and user-accepted.
+- Milestone 6B live browser workspace and intelligent controlled-site interaction is implemented; automated checks pass and user visual review is pending.
+- Keep browsing restricted to the synthetic fixture site. Browser screenshots are temporary, redacted, and user-owned; pause/stop controls take effect at operation checkpoints.
+- Do not enable external website access or consequential browser actions until separately reviewed and authorized.
+
 ## Product roadmap priorities
 
-After verified Gmail reliability, prioritize autonomous browser interaction (Milestone 6), then native application interaction (7), reminders and persistent automation (8), real-time voice (9), personal memory (10), smart home and IoT (11), native releases (12), and a wearable wristband (13). Do not begin Milestone 6 implementation before its plan is approved.
+Prioritize autonomous browser interaction (Milestone 6), then native application interaction (7), reminders and persistent automation (8), real-time voice (9), personal memory (10), smart home and IoT (11), native releases (12), and a wearable wristband (13). Real Gmail sending remains disabled while its separate reliability restriction is unresolved. Keep external-site browser access gated until separately reviewed and authorized.

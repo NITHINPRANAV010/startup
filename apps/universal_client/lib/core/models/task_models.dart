@@ -176,6 +176,9 @@ class TaskSnapshot {
     this.result,
     this.errorCode,
     this.simulated = false,
+    this.browserActive = false,
+    this.browserPaused = false,
+    this.cancellationRequested = false,
     this.inputTokens = 0,
     this.outputTokens = 0,
     this.estimatedCostUsd,
@@ -195,6 +198,9 @@ class TaskSnapshot {
   final Map<String, Object?>? result;
   final String? errorCode;
   final bool simulated;
+  final bool browserActive;
+  final bool browserPaused;
+  final bool cancellationRequested;
   final int inputTokens;
   final int outputTokens;
   final double? estimatedCostUsd;
@@ -227,6 +233,9 @@ class TaskSnapshot {
       result: json['result'] == null ? null : _asObjectMap(json['result']),
       errorCode: json['error_code'] as String?,
       simulated: json['simulated'] as bool? ?? false,
+      browserActive: json['browser_active'] as bool? ?? false,
+      browserPaused: json['browser_paused'] as bool? ?? false,
+      cancellationRequested: json['cancellation_requested'] as bool? ?? false,
       inputTokens: json['input_tokens'] as int? ?? 0,
       outputTokens: json['output_tokens'] as int? ?? 0,
       estimatedCostUsd: (json['estimated_cost_usd'] as num?)?.toDouble(),
@@ -250,6 +259,9 @@ class TaskSnapshot {
     result: result,
     errorCode: errorCode,
     simulated: simulated,
+    browserActive: browserActive,
+    browserPaused: browserPaused,
+    cancellationRequested: cancellationRequested,
     inputTokens: inputTokens,
     outputTokens: outputTokens,
     estimatedCostUsd: estimatedCostUsd,
@@ -270,6 +282,9 @@ class TaskSnapshot {
     'result': result,
     'error_code': errorCode,
     'simulated': simulated,
+    'browser_active': browserActive,
+    'browser_paused': browserPaused,
+    'cancellation_requested': cancellationRequested,
     'input_tokens': inputTokens,
     'output_tokens': outputTokens,
     'estimated_cost_usd': estimatedCostUsd,

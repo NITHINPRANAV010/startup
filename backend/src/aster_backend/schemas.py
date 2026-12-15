@@ -43,6 +43,9 @@ class TaskSnapshot(BaseModel):
     result: dict[str, Any] | None = None
     error_code: str | None = None
     simulated: bool
+    browser_active: bool = False
+    browser_paused: bool = False
+    cancellation_requested: bool = False
     input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float | None = None
@@ -70,6 +73,11 @@ class EventTicketRequest(BaseModel):
 class EventTicketResponse(BaseModel):
     ticket: str
     expires_in_seconds: int
+
+
+class BrowserControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["pause", "resume"]
 
 
 class EventEnvelope(BaseModel):

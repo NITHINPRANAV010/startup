@@ -167,6 +167,9 @@ def task_snapshot(
         result=task.result,
         error_code=task.error_code,
         simulated=task.simulated,
+        browser_active=task.browser_active,
+        browser_paused=task.browser_paused,
+        cancellation_requested=task.cancellation_requested,
         input_tokens=task.input_tokens,
         output_tokens=task.output_tokens,
         estimated_cost_usd=task.estimated_cost_usd,
@@ -345,9 +348,32 @@ def start_task(
                     )
                     result = spec.handler(arguments, ToolContext(actor.user_id, task.id))
                     session.refresh(task)
-                    if task.status == "cancelled" or task.cancellation_requested:
+                    if task.cancellation_requested and task.status != "cancelled":
+                        task.status = "cancelled"
+                        task.browser_active = False
+                        task.browser_paused = False
+                        task.error_code = None
+                        append_event(session, task, "task.cancelled", {"status": "cancelled"})
+                        return task_snapshot(session, task, settings)
+                    if task.status == "cancelled":
                         return task_snapshot(session, task, settings)
                     if not spec.verifier(arguments, result, ToolContext(actor.user_id, task.id)):
+                        if spec.name == "controlled_browser_research":
+                            browser_status = result.get("status", "unknown")
+                            browser_code = (
+                                browser_status
+                                if browser_status
+                                in {
+                                    "timeout",
+                                    "action_limit",
+                                    "action_failed",
+                                    "blocked_navigation",
+                                    "blocked_target",
+                                    "visual_model_unavailable",
+                                }
+                                else "verification_failed"
+                            )
+                            raise ValueError(f"browser_{browser_code}")
                         raise ValueError("tool_verification_failed")
                     task.simulated = (
                         task.simulated or spec.simulated or result.get("simulated") is True
@@ -496,6 +522,7 @@ def start_task(
                 "real_calendar_requires_live_planner",
                 "real_gmail_requires_live_planner",
             }
+            or str(exc).startswith("browser_")
             else "invalid_tool_parameters"
         )
         task.status = "failed"

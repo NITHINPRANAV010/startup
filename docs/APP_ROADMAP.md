@@ -50,9 +50,9 @@ Keep work milestone-based and verify each milestone before expanding scope.
 - Automated test coverage is complete. Manual OAuth authorization and real provider verification remain pending local Google Cloud configuration. See [Milestone 5A setup](MILESTONE5A_SETUP.md).
 - Do not send real email-content to the current unpaid Gemini API; Workspace/Gemini policy and any required restricted-scope assessment must be reviewed before production.
 
-## Future milestones — planned
+## Milestone 6 — active; later milestones planned
 
-6. **Autonomous Browser Use:** browser-based tasks with user-controlled approvals, verifiable outcomes, and safeguards against repeated consequential actions.
+6. **Autonomous Browser Use:** 6A controlled authenticated research is complete and manually accepted. 6B live browser workspace and safe DOM interaction are implemented; automated checks and the production Web build pass, with user visual review pending. External websites and consequential actions remain gated.
 7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight.
 8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes.
 9. **Real-time voice assistant:** cross-platform voice interaction with explicit microphone permissions.
@@ -61,4 +61,4 @@ Keep work milestone-based and verify each milestone before expanding scope.
 12. **Native application releases:** production packaging and platform validation.
 13. **Wearable AI wristband:** hardware development after the core assistant is reliable.
 
-Milestone 5A remains open until Gmail duplicate prevention and execution reliability are verified. No future milestone is approved for implementation yet.
+Milestone 5A keeps real Gmail sending disabled pending its separate historical reliability safeguard. Milestone 6A was manually accepted by the user on 15 December 2026. External browsing is not enabled.

@@ -45,6 +45,8 @@ class TaskRecord(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     estimated_cost_usd: Mapped[float | None] = mapped_column(Float)
     cancellation_requested: Mapped[bool] = mapped_column(default=False, nullable=False)
+    browser_active: Mapped[bool] = mapped_column(default=False, nullable=False)
+    browser_paused: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )

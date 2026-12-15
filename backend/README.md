@@ -35,3 +35,7 @@ See [Milestone 4A setup](../docs/MILESTONE4A_SETUP.md) for Gemini/Supabase confi
 ```
 
 The WebSocket endpoint uses a short-lived ticket obtained over authenticated REST, then streams persisted events followed by live events. If the process restarts during execution, interrupted tasks are marked unknown/failed and are not automatically retried.
+
+## Controlled browser workspace
+
+Milestone 6A/6B uses a fresh Playwright Chromium context and serves only the synthetic pages in `tests/browser_fixture`. For local development, set `ENABLE_CONTROLLED_BROWSER=true` and `PLAYWRIGHT_BROWSERS_PATH` to `backend/data/playwright-browsers`; keep external destinations and general browsing disabled. The Assistant receives task-owned action and page events over its ticketed WebSocket. Redacted JPEG frames are sent during execution and are kept only in bounded backend memory for up to 15 minutes; PostgreSQL stores frame IDs and activity metadata, not image bytes. The frame route also requires the authenticated task owner. Stop and pause are cooperative: an in-flight Gemini or browser operation must return before the next check. See [Milestone 6B status](../docs/MILESTONE6B_STATUS.md) for scope and limits.

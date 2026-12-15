@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -170,6 +171,29 @@ class ApiClient {
   Future<TaskSnapshot> cancelTask(String taskId) async => TaskSnapshot.fromJson(
     _object(await _dio.post('/api/v1/tasks/$taskId/cancel')),
   );
+
+  Future<TaskSnapshot> controlBrowserTask(
+    String taskId, {
+    required String action,
+  }) async => TaskSnapshot.fromJson(
+    _object(
+      await _dio.post(
+        '/api/v1/tasks/$taskId/browser-control',
+        data: {'action': action},
+      ),
+    ),
+  );
+
+  Future<Uint8List> getBrowserScreenshot(
+    String taskId,
+    String screenshotId,
+  ) async {
+    final response = await _dio.get<List<int>>(
+      '/api/v1/tasks/$taskId/browser-screenshots/$screenshotId',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(response.data ?? const []);
+  }
 
   Future<String> requestEventTicket(String taskId) async {
     final response = _object(

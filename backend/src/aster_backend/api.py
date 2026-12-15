@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import re
 from dataclasses import replace
 from datetime import UTC
 from pathlib import Path
@@ -14,6 +15,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,6 +51,7 @@ from aster_backend.orchestrator import (
 )
 from aster_backend.schemas import (
     ApprovalDecisionRequest,
+    BrowserControlRequest,
     CommandRequest,
     EventTicketRequest,
     EventTicketResponse,
@@ -73,6 +76,13 @@ class ControlledBrowserResearchInput(ToolInput):
     objective: str = Field(min_length=1, max_length=1000)
 
 
+def _safe_browser_action_label(value: str) -> str:
+    value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[masked]", value)
+    value = re.sub(r"\+?\d[\d\s().-]{7,}\d", "[masked]", value)
+    value = re.sub(r"\b(?:\d[ -]*?){13,19}\b", "[masked]", value)
+    return value[:120]
+
+
 def _browser_context(actor: Actor, request: Request, session: Session, registry):
     settings = request.app.state.settings
     if not settings.enable_controlled_browser or "agent:use" not in actor.permissions:
@@ -85,14 +95,33 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(local_browsers))
 
     def run_browser(values, context):
-        task = _get_task(session, context.task_id, context.user_id)
+        task = session.scalar(
+            select(TaskRecord)
+            .where(
+                TaskRecord.id == context.task_id,
+                TaskRecord.user_id == context.user_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if task is None:
+            raise HTTPException(404, detail={"code": "task_not_found"})
+        if task.status == "cancelled" or task.cancellation_requested:
+            return {"status": "cancelled", "verified": False, "simulated": False}
+        task.browser_active = True
+        task.browser_paused = False
+        task.status = "executing"
+        session.commit()
+        append_event(session, task, "browser.session_started", {"controlled_test_site": True})
 
-        def is_cancelled():
+        def browser_control_state():
             session.refresh(task)
-            return task.status == "cancelled" or task.cancellation_requested
+            if task.status == "cancelled" or task.cancellation_requested:
+                return "cancelled"
+            return "paused" if task.browser_paused else "running"
 
         def observed(page):
-            if is_cancelled():
+            if browser_control_state() == "cancelled":
                 return
             append_event(
                 session,
@@ -101,19 +130,79 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 {
                     "title": page["title"],
                     "path": page["path"],
+                    "url": page["url"],
                     "controlled_test_site": True,
                 },
             )
 
-        result = navigate_controlled_site(
-            request.app.state.agent_model,
-            values.objective,
-            fixture_dir,
-            cancelled=is_cancelled,
-            on_observation=observed,
-            timeout_seconds=90,
-        )
-        if is_cancelled():
+        def action(action_name: str, target: str, stage: str):
+            if browser_control_state() == "cancelled":
+                return
+            append_event(
+                session,
+                task,
+                f"browser.action_{stage}",
+                {
+                    "action": action_name,
+                    "target": _safe_browser_action_label(target),
+                    "controlled_test_site": True,
+                },
+            )
+
+        def screenshot(page, image: bytes, stage: str, action_target: str | None, redacted: int):
+            if browser_control_state() == "cancelled":
+                return
+            try:
+                screenshot_id = request.app.state.browser_screenshots.put(
+                    actor.user_id, task.id, image
+                )
+            except ValueError:
+                append_event(
+                    session,
+                    task,
+                    "browser.screenshot_unavailable",
+                    {"path": page["path"], "reason": "frame_exceeded_safe_size"},
+                )
+                return
+            append_event(
+                session,
+                task,
+                "browser.screenshot_captured",
+                {
+                    "screenshot_id": screenshot_id,
+                    "title": page["title"],
+                    "path": page["path"],
+                    "url": page["url"],
+                    "stage": stage,
+                    "action": action_target,
+                    "redacted_regions": redacted,
+                    "retention": "temporary_memory",
+                },
+            )
+
+        try:
+            result = navigate_controlled_site(
+                request.app.state.agent_model,
+                values.objective,
+                fixture_dir,
+                control_state=browser_control_state,
+                on_observation=observed,
+                on_screenshot=screenshot,
+                on_action=action,
+                timeout_seconds=90,
+            )
+        finally:
+            session.refresh(task)
+            task.browser_active = False
+            task.browser_paused = False
+            session.commit()
+            append_event(
+                session,
+                task,
+                "browser.session_closed",
+                {"controlled_test_site": True},
+            )
+        if task.status == "cancelled" or task.cancellation_requested:
             return {"status": "cancelled", "verified": False, "simulated": False}
         task.input_tokens += result.get("input_tokens", 0)
         task.output_tokens += result.get("output_tokens", 0)
@@ -388,6 +477,55 @@ def get_task(
     )
 
 
+@v1.post("/tasks/{task_id}/browser-control", response_model=TaskSnapshot)
+def control_browser_task(
+    task_id: str,
+    body: BrowserControlRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    if not request.app.state.settings.enable_controlled_browser:
+        raise HTTPException(404, detail={"code": "controlled_browser_disabled"})
+    task = _get_task(session, task_id, actor.user_id)
+    if "agent:use" not in actor.permissions:
+        raise HTTPException(403, detail={"code": "agent_permission_required"})
+    if not task.browser_active or task.status in {"completed", "failed", "cancelled"}:
+        raise HTTPException(409, detail={"code": "browser_task_not_active"})
+    if body.action == "pause" and not task.browser_paused:
+        task.browser_paused = True
+        session.commit()
+        append_event(session, task, "browser.paused", {"status": "paused"})
+    elif body.action == "resume" and task.browser_paused:
+        task.browser_paused = False
+        session.commit()
+        append_event(session, task, "browser.resumed", {"status": "running"})
+    return task_snapshot(session, task, request.app.state.settings)
+
+
+@v1.get("/tasks/{task_id}/browser-screenshots/{screenshot_id}")
+def get_browser_screenshot(
+    task_id: str,
+    screenshot_id: str,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    _get_task(session, task_id, actor.user_id)
+    image = request.app.state.browser_screenshots.get(actor.user_id, task_id, screenshot_id)
+    if image is None:
+        raise HTTPException(404, detail={"code": "browser_screenshot_expired"})
+    return Response(
+        content=image,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
 @v1.post("/tasks/{task_id}/cancel", response_model=TaskSnapshot)
 def cancel_task(
     task_id: str,
@@ -401,6 +539,9 @@ def cancel_task(
     if task.status in {"executing", "verifying"}:
         task.cancellation_requested = True
         session.commit()
+        if task.browser_active:
+            append_event(session, task, "browser.stop_requested", {"message": "Stop requested"})
+            return task_snapshot(session, task, request.app.state.settings)
         raise HTTPException(409, detail={"code": "cancellation_too_late"})
     approvals = session.scalars(
         select(ApprovalRecord).where(
@@ -622,15 +763,32 @@ async def task_events(websocket: WebSocket, task_id: str, after_sequence: int = 
     try:
         for event in backlog:
             if event.sequence > last_sequence:
-                await websocket.send_json(event_to_json(event))
+                payload = event_to_json(event)
+                if event.event_type == "browser.screenshot_captured":
+                    image = websocket.app.state.browser_screenshots.get(
+                        user_id, task_id, str(event.data.get("screenshot_id", ""))
+                    )
+                    if image is not None:
+                        payload["data"]["image_base64"] = base64.b64encode(image).decode("ascii")
+                await websocket.send_json(payload)
                 last_sequence = event.sequence
+        await websocket.send_json(
+            {"type": "ready", "task_id": task_id, "after_sequence": last_sequence}
+        )
         while True:
             event = await next_event(subscriber)
             if event is None:
                 await websocket.send_json({"type": "heartbeat"})
                 continue
             if event.user_id == user_id and event.sequence > last_sequence:
-                await websocket.send_json(event_to_json(event))
+                payload = event_to_json(event)
+                if event.event_type == "browser.screenshot_captured":
+                    image = websocket.app.state.browser_screenshots.get(
+                        user_id, task_id, str(event.data.get("screenshot_id", ""))
+                    )
+                    if image is not None:
+                        payload["data"]["image_base64"] = base64.b64encode(image).decode("ascii")
+                await websocket.send_json(payload)
                 last_sequence = event.sequence
     except WebSocketDisconnect:
         pass

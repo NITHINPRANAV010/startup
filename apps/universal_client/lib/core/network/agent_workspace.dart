@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'request_id.dart';
 
@@ -26,6 +27,7 @@ class AgentWorkspaceState {
     this.tasks = const [],
     this.approvals = const [],
     this.events = const [],
+    this.browserImages = const {},
     this.submitting = false,
     this.refreshing = false,
     this.duplicateApprovalId,
@@ -40,6 +42,7 @@ class AgentWorkspaceState {
   final List<TaskSnapshot> tasks;
   final List<ApprovalInboxItem> approvals;
   final List<TaskEventEnvelope> events;
+  final Map<String, Uint8List> browserImages;
   final bool submitting;
   final bool refreshing;
   final String? duplicateApprovalId;
@@ -56,6 +59,7 @@ class AgentWorkspaceState {
     List<TaskSnapshot>? tasks,
     List<ApprovalInboxItem>? approvals,
     List<TaskEventEnvelope>? events,
+    Map<String, Uint8List>? browserImages,
     bool? submitting,
     bool? refreshing,
     String? duplicateApprovalId,
@@ -70,6 +74,7 @@ class AgentWorkspaceState {
     tasks: tasks ?? this.tasks,
     approvals: approvals ?? this.approvals,
     events: events ?? this.events,
+    browserImages: browserImages ?? this.browserImages,
     submitting: submitting ?? this.submitting,
     refreshing: refreshing ?? this.refreshing,
     duplicateApprovalId: clearDuplicate
@@ -101,6 +106,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
   Future<AgentWorkspaceState> _load({
     TaskSnapshot? current,
     bool preserveResponseSummary = false,
+    Map<String, Uint8List>? priorBrowserImages,
   }) async {
     try {
       final health = await _api.health();
@@ -125,6 +131,43 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
           preserveResponseSummary && current?.summary != null && fetched != null
           ? fetched.copyWith(summary: current!.summary)
           : fetched;
+      final allScreenshotEvents =
+          selected == null
+                ? const <TaskEventEnvelope>[]
+                : events
+                      .where(
+                        (event) =>
+                            event.taskId == selected.id &&
+                            event.type == 'browser.screenshot_captured' &&
+                            event.data['screenshot_id'] is String,
+                      )
+                      .toList()
+            ..sort((left, right) => left.sequence.compareTo(right.sequence));
+      final screenshotEvents = allScreenshotEvents.reversed
+          .take(8)
+          .toList()
+          .reversed
+          .toList();
+      final screenshotIds = screenshotEvents
+          .map((event) => event.data['screenshot_id']! as String)
+          .toSet();
+      final images = <String, Uint8List>{
+        for (final entry
+            in (priorBrowserImages ?? state.asData?.value.browserImages ?? {})
+                .entries)
+          if (screenshotIds.contains(entry.key)) entry.key: entry.value,
+      };
+      await Future.wait(
+        screenshotEvents.map((event) async {
+          final id = event.data['screenshot_id']! as String;
+          if (images.containsKey(id)) return;
+          try {
+            images[id] = await _api.getBrowserScreenshot(selected!.id, id);
+          } catch (_) {
+            // Short-lived screenshots may expire or be evicted from backend memory.
+          }
+        }),
+      );
       return AgentWorkspaceState(
         backendOnline: online,
         authReady: true,
@@ -133,6 +176,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
         tasks: tasks,
         approvals: approvals,
         events: events,
+        browserImages: images,
       );
     } on DioException catch (error) {
       final statusCode = error.response?.statusCode;
@@ -162,8 +206,11 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
 
   Future<void> refresh() async {
     final current = state.asData?.value.currentTask;
+    final images = state.asData?.value.browserImages;
     state = const AsyncLoading();
-    state = AsyncData(await _load(current: current));
+    state = AsyncData(
+      await _load(current: current, priorBrowserImages: images),
+    );
   }
 
   Future<void> submitCommand(String command) async {
@@ -315,6 +362,26 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     }
   }
 
+  Future<void> controlBrowser(String taskId, {required bool pause}) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    state = AsyncData(previous.copyWith(refreshing: true, clearMessage: true));
+    try {
+      final task = await _api.controlBrowserTask(
+        taskId,
+        action: pause ? 'pause' : 'resume',
+      );
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          refreshing: false,
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
   Future<void> selectTask(TaskSnapshot task) async {
     final previous = state.asData?.value;
     if (previous == null) return;
@@ -335,6 +402,38 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
         if (event is! String || event == '{"type":"heartbeat"}') return;
         final decoded = jsonDecode(event);
         if (decoded is! Map<String, Object?> || _disposed) return;
+        if (decoded['type'] == 'ready') return;
+        final data = decoded['data'];
+        final imageBase64 = data is Map ? data['image_base64'] : null;
+        final payload = Map<String, Object?>.from(decoded);
+        if (data is Map && imageBase64 is String) {
+          payload['data'] = Map<String, Object?>.from(
+            data.map((key, value) => MapEntry(key.toString(), value))
+              ..remove('image_base64'),
+          );
+        }
+        try {
+          final incoming = TaskEventEnvelope.fromJson(payload);
+          final prior = state.asData?.value;
+          if (prior != null) {
+            final combined = <String, TaskEventEnvelope>{
+              for (final item in prior.events) item.eventId: item,
+              incoming.eventId: incoming,
+            }.values.toList()..sort((a, b) => a.sequence.compareTo(b.sequence));
+            final images = Map<String, Uint8List>.from(prior.browserImages);
+            final screenshotId = incoming.data['screenshot_id'];
+            if (imageBase64 is String && screenshotId is String) {
+              images[screenshotId] = Uint8List.fromList(
+                base64Decode(imageBase64),
+              );
+            }
+            state = AsyncData(
+              prior.copyWith(events: combined, browserImages: images),
+            );
+          }
+        } catch (_) {
+          // Snapshots remain authoritative if an individual live event cannot be decoded.
+        }
         unawaited(_refreshCurrent(taskId));
       }, onError: (_) => unawaited(_refreshCurrent(taskId)));
     } catch (_) {
@@ -345,7 +444,8 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
   Future<void> _refreshCurrent(String taskId) async {
     try {
       final task = await _api.getTask(taskId);
-      final latest = await _load(current: task);
+      final images = state.asData?.value.browserImages;
+      final latest = await _load(current: task, priorBrowserImages: images);
       if (!_disposed) state = AsyncData(latest);
     } catch (_) {
       // Keep the last known snapshot and let the user refresh or reopen the task.
@@ -367,6 +467,9 @@ String _apiMessage(DioException error, int? statusCode) {
     'approval_already_decided' => 'This approval was already decided.',
     'tool_permission_required' =>
       'This account does not have the required permission.',
+    'browser_task_not_active' => 'This browser task is no longer active.',
+    'browser_screenshot_expired' =>
+      'This browser preview is no longer available.',
     'integration_failed' => 'The integration failed. Check its connection and activity before retrying.',
     'gmail_reconciliation_not_available' =>
       'This send does not have an uncertain outcome to check.',

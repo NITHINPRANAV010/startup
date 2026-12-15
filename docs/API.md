@@ -13,6 +13,8 @@ FastAPI is the only authority for tasks and external actions. Use versioned REST
 | `PUT` | `/api/v1/preferences` | Set the user’s theme to `system`, `light`, or `dark`. |
 | `GET` | `/api/v1/tasks/{task_id}` | Fetch the backend-authoritative snapshot and current sequence. |
 | `POST` | `/api/v1/tasks/{task_id}/cancel` | Cancel a task while it is still safe to stop. |
+| `POST` | `/api/v1/tasks/{task_id}/browser-control` | Pause or resume an owned active controlled-browser task. |
+| `GET` | `/api/v1/tasks/{task_id}/browser-screenshots/{screenshot_id}` | Retrieve a recent redacted frame for an owned task. |
 | `GET` | `/api/v1/approvals` | List the user’s pending, unexpired approvals. |
 | `POST` | `/api/v1/approvals/{approval_id}/decision` | Approve or reject one exact, unexpired proposed action. |
 | `POST` | `/api/v1/events/ticket` | Issue a short-lived, single-use WebSocket ticket for an owned task. |
@@ -31,13 +33,13 @@ FastAPI is the only authority for tasks and external actions. Use versioned REST
 
 Command submission currently plans and returns a task snapshot synchronously; the event stream supports replay and later live updates. Approval decisions carry the decision and an idempotency key. The backend binds an approval to user, action parameters, and expiry, then revalidates all three before execution. A materially changed action requires a new approval. Calendar event proposals must be based on the task’s persisted availability result.
 
-For controlled browser tasks, `client_request_id` is also returned in task snapshots so an authenticated client can discover the task while its command request is still running. When explicitly enabled, the model may select `controlled_browser_research`; `browser.page_observed` events record actual controlled-site page titles and paths. The completed result contains a quote checked against the observed page, its source and an explicit controlled-site label. Cancellation and the browser deadline are checked between operations; they do not interrupt an in-flight model or browser call.
+For controlled browser tasks, `client_request_id` is also returned in task snapshots so an authenticated client can discover the task while its command request is still running. When explicitly enabled, Gemini may select `controlled_browser_research`; page observations and browser action events are persisted for the task owner. `browser.screenshot_captured` persists only a screenshot ID and page metadata. Authenticated WebSocket delivery attaches the actual redacted JPEG frame; clients may use the owned-task screenshot route after reconnect. The backend keeps frame bytes in bounded process memory for up to 15 minutes and never stores them in PostgreSQL. The completed result contains a quote checked against the observed page and its source. Cancellation, pause, and the browser deadline are checked between operations; they do not interrupt an in-flight model or browser call. Browser controls are available only while the controlled browser task is active.
 
 ## Typed client models
 
 Start with `CommandRequest`, `TaskSnapshot`, `TaskStep`, `ApprovalRequest`, `ApprovalDecision`, and `CalendarEventPreview`. Model agent output as a discriminated set of recognized blocks: text, plan, progress, approval, Calendar preview, result, and error. Unknown block kinds must be safely ignored or rendered as a generic unsupported item, never executed.
 
-Event envelope: `event_id`, `task_id`, monotonically increasing `sequence`, `occurred_at`, `type`, and structured `data`. Current event names include `task.created`, `task.planning`, `ai.usage`, `tool.started`, `tool.completed`, `approval.required`, `approval.rejected`, `task.executing`, `task.verifying`, `task.completed`, `task.failed`, and `task.cancelled`. Task snapshots include cumulative input/output token counts and an optional estimated USD cost when rates are configured. Clients refresh the authoritative snapshot on events and after reconnect; never infer successful external execution from a local animation.
+Event envelope: `event_id`, `task_id`, monotonically increasing `sequence`, `occurred_at`, `type`, and structured `data`. Current event names include `task.created`, `task.planning`, `ai.usage`, `tool.started`, `tool.completed`, `approval.required`, `approval.rejected`, `task.executing`, `task.verifying`, `task.completed`, `task.failed`, `task.cancelled`, and browser session, action, page, screenshot, pause, resume, and stop events. Task snapshots include cumulative input/output token counts, browser-active/paused and cancellation state, and an optional estimated USD cost when rates are configured. Clients refresh the authoritative snapshot on events and after reconnect; never infer successful external execution from a local animation.
 
 ## Auth, errors, and safety
 

@@ -63,6 +63,24 @@ void main() {
       expect(snapshot.toJson()['status'], 'waiting_for_approval');
     });
 
+    test('task snapshots preserve live browser control and stop state', () {
+      final snapshot = TaskSnapshot.fromJson({
+        'task_id': 'browser-task',
+        'command': 'Inspect the controlled test site',
+        'status': 'executing',
+        'sequence': 7,
+        'browser_active': true,
+        'browser_paused': true,
+        'cancellation_requested': false,
+      });
+
+      expect(snapshot.browserActive, isTrue);
+      expect(snapshot.browserPaused, isTrue);
+      expect(snapshot.cancellationRequested, isFalse);
+      expect(snapshot.copyWith().browserPaused, isTrue);
+      expect(snapshot.toJson()['browser_active'], isTrue);
+    });
+
     test(
       'task snapshots preserve live model usage and optional estimated cost',
       () {
