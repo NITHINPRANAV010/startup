@@ -17,8 +17,10 @@ from aster_backend.movie_booking import reserve_booking, verify_confirmation
 class MovieWorkflowModel:
     mode = "live"
 
-    def __init__(self):
+    def __init__(self, *, movie_name="The Paper Kingdom", showtime="18:30"):
         self.seen = []
+        self.movie_name = movie_name
+        self.showtime = showtime
 
     def next_turn(self, command, tools, observations):
         names = {tool["name"] for tool in tools}
@@ -67,10 +69,10 @@ class MovieWorkflowModel:
         if path == "/":
             return ModelTurn("", [ProposedToolCall("browser_open", {"path": "/movies"})])
         if path == "/movies" and "Choose a movie" in page["text"]:
-            target = next(x for x in targets if x["label"] == "Select The Paper Kingdom")
+            target = next(x for x in targets if x["label"] == f"Select {self.movie_name}")
             return ModelTurn("", [ProposedToolCall("browser_click", {"target_id": target["id"]})])
         if "Available showtimes" in page["text"]:
-            target = next(x for x in targets if x["label"].startswith("18:30"))
+            target = next(x for x in targets if x["label"].startswith(self.showtime))
             return ModelTurn("", [ProposedToolCall("browser_click", {"target_id": target["id"]})])
         if "Select seats" in page["text"]:
             selected = [
@@ -185,6 +187,43 @@ def test_movie_booking_requires_explicit_approval_and_verifies_synthetic_checkou
         assert all(claim.expires_at.year == 9999 for claim in claims)
 
 
+def test_545_pm_evening_booking_waits_for_approval_then_verifies(movie_api, auth_headers):
+    client, app = movie_api
+    app.state.agent_model = MovieWorkflowModel(
+        movie_name="Moonlit Monsoon", showtime="17:45"
+    )
+    task = _submit(client, auth_headers, "movie-task-545pm-evening-0001").json()
+    assert task["status"] == "waiting_for_approval"
+    assert task["error_code"] is None
+    approval = task["approval"]
+    details = approval["parameters"]
+    assert details["showtime"] == "17:45"
+    assert details["seats"] == ["A1", "A2"]
+    assert details["unit_price"] == 215
+    assert details["total_price"] == 430
+
+    with app.state.session_factory() as session:
+        reservation = session.scalar(
+            select(MovieBookingReservationRecord).where(
+                MovieBookingReservationRecord.task_id == task["task_id"]
+            )
+        )
+        assert reservation.status == "prepared"
+        assert reservation.confirmation is None
+
+    response = client.post(
+        f"/api/v1/approvals/{approval['approval_id']}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "movie-approval-545pm-0001"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "completed"
+    assert result["result"]["verified"] is True
+    assert result["result"]["simulated"] is True
+    assert result["result"]["output"]["confirmation"]["details"]["total_price"] == 430
+
+
 def test_rejected_movie_approval_never_confirms_reservation(movie_api, auth_headers):
     client, app = movie_api
     task = _submit(client, auth_headers, "movie-task-reject-0001").json()
@@ -246,11 +285,24 @@ def test_movie_objective_constraints_reject_nonadjacent_or_over_budget_selection
     }
     from aster_backend.movie_booking import validate_objective
 
+    details.update(showtime="17:45", unit_price=215, total_price=430, seats=["A1", "A2"])
+    validate_objective(
+        details,
+        "Find two tickets for tomorrow evening, select adjacent seats under ₹600",
+    )
+    details["seats"] = ["A1", "A3"]
     with pytest.raises(ValueError, match="movie_booking_seats_not_adjacent"):
         validate_objective(
             details, "Find two tickets for tomorrow evening, select adjacent seats under ₹600"
         )
     details["seats"] = ["A1", "A2"]
+    details["showtime"] = "16:45"
+    with pytest.raises(ValueError, match="movie_booking_time_mismatch"):
+        validate_objective(
+            details,
+            "Find two tickets for tomorrow evening, select adjacent seats under ₹600",
+        )
+    details["showtime"] = "19:00"
     details["total_price"] = 650
     with pytest.raises(ValueError, match="movie_booking_budget_exceeded"):
         validate_objective(details, "Find two tickets for tomorrow evening under ₹600")

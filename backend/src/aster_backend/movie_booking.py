@@ -23,6 +23,7 @@ from aster_backend.models import (
 from aster_backend.tools import ToolInput
 
 LOCAL_ZONE = ZoneInfo("Asia/Kolkata")
+EVENING_START_HOUR = 17
 
 
 class MovieBookingConfirmInput(ToolInput):
@@ -75,7 +76,9 @@ def validate_objective(details: dict, objective: str) -> None:
         tomorrow = datetime.now(LOCAL_ZONE).date() + timedelta(days=1)
         if show_date != tomorrow:
             raise ValueError("movie_booking_date_mismatch")
-    if re.search(r"\bevening\b", objective, re.I) and not (18 <= show_time.hour < 23):
+    if re.search(r"\bevening\b", objective, re.I) and not (
+        EVENING_START_HOUR <= show_time.hour < 23
+    ):
         raise ValueError("movie_booking_time_mismatch")
     if len(seats) * int(details.get("unit_price", 0)) != int(details.get("total_price", -1)):
         raise ValueError("movie_booking_price_mismatch")
