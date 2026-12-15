@@ -5,6 +5,8 @@ enum TaskStatus {
   waitingForApproval,
   executing,
   verifying,
+  verificationPending,
+  outcomeUnknown,
   completed,
   failed,
   cancelled,

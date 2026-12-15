@@ -50,21 +50,15 @@ Keep work milestone-based and verify each milestone before expanding scope.
 - Automated test coverage is complete. Manual OAuth authorization and real provider verification remain pending local Google Cloud configuration. See [Milestone 5A setup](MILESTONE5A_SETUP.md).
 - Do not send real email-content to the current unpaid Gemini API; Workspace/Gemini policy and any required restricted-scope assessment must be reviewed before production.
 
-## 5B. Persistent reminders — not started
+## Future milestones — planned
 
-- Build PostgreSQL-backed one-time and recurring reminders, timezone-aware recurrence, modify/cancel, restart recovery, missed-reminder handling, and duplicate prevention.
-- Add a separate durable worker entry point and in-app notifications. Do not claim native push delivery without verified platform configuration.
-- Keep reminders inside Aster unless the user explicitly asks for a Calendar event.
+6. **Autonomous Browser Use:** browser-based tasks with user-controlled approvals, verifiable outcomes, and safeguards against repeated consequential actions.
+7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight.
+8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes.
+9. **Real-time voice assistant:** cross-platform voice interaction with explicit microphone permissions.
+10. **Personal memory:** user-controlled storage, retrieval, review, and deletion.
+11. **Smart home and IoT:** permission-scoped device integrations and safe execution.
+12. **Native application releases:** production packaging and platform validation.
+13. **Wearable AI wristband:** hardware development after the core assistant is reliable.
 
-## 5C. Persistent automation — not started
-
-- Add user-defined scheduled workflows with previews, pause/resume/cancel, execution history, bounded retries, failure recovery, usage limits, and approval enforcement.
-- Cross-service reads may run within user consent; consequential external writes always require explicit approval.
-- No unrestricted autonomous email sending.
-
-## 6. Stabilize prioritized targets
-
-- Build/test Android, Windows ARM64, and Web. Check responsive layouts, reconnect/resync behavior, session expiry, and action failure paths.
-- Add platform services only when the core task flow is reliable and each dependency passes compatibility checks.
-
-Wearable hardware remains outside the current milestone. Do not add microservices, multi-agent orchestration, or vector storage without evidence.
+Milestone 5A remains open until Gmail duplicate prevention and execution reliability are verified. No future milestone is approved for implementation yet.

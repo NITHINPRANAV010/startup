@@ -81,6 +81,7 @@ def api():
         poolclass=StaticPool,
     )
     settings = Settings(
+        _env_file=None,
         app_env="test",
         database_url="sqlite://",
         llm_provider="mock",

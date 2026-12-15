@@ -290,6 +290,9 @@ class ApprovalRequestCard extends StatelessWidget {
     required this.onDecision,
     this.contextLabel,
     this.busy = false,
+    this.duplicateWarning = false,
+    this.repeatAvailable = false,
+    this.onRepeat,
     super.key,
   });
 
@@ -300,6 +303,9 @@ class ApprovalRequestCard extends StatelessWidget {
   final ValueChanged<bool> onDecision;
   final String? contextLabel;
   final bool busy;
+  final bool duplicateWarning;
+  final bool repeatAvailable;
+  final VoidCallback? onRepeat;
 
   @override
   Widget build(BuildContext context) => SurfaceCard(
@@ -361,6 +367,16 @@ class ApprovalRequestCard extends StatelessWidget {
               ),
             ),
           ),
+        if (duplicateWarning) ...[
+          const SizedBox(height: 10),
+          Text(
+            repeatAvailable
+                ? 'Potential duplicate: a matching email was already verified as sent. Review the message above before choosing to send it again.'
+                : 'Potential duplicate: the earlier send is still unresolved. Check its status before taking further action.',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: AppTokens.amber),
+          ),
+        ],
         const SizedBox(height: 5),
         Text(
           '$action · expires ${expiresAt.toLocal()}',
@@ -381,7 +397,9 @@ class ApprovalRequestCard extends StatelessWidget {
           runSpacing: 8,
           children: [
             FilledButton.icon(
-              onPressed: busy ? null : () => onDecision(true),
+              onPressed: busy || duplicateWarning
+                  ? null
+                  : () => onDecision(true),
               icon: const Icon(Icons.check, size: 17),
               label: Text(
                 simulated
@@ -391,6 +409,11 @@ class ApprovalRequestCard extends StatelessWidget {
                     : 'Approve action',
               ),
             ),
+            if (duplicateWarning && repeatAvailable)
+              OutlinedButton(
+                onPressed: busy ? null : onRepeat,
+                child: const Text('Confirm intentional repeat send'),
+              ),
             OutlinedButton(
               onPressed: busy ? null : () => onDecision(false),
               child: const Text('Reject'),

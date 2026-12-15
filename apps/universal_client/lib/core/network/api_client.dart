@@ -152,6 +152,7 @@ class ApiClient {
     String approvalId, {
     required bool approve,
     required String idempotencyKey,
+    bool confirmRepeat = false,
   }) async => TaskSnapshot.fromJson(
     _object(
       await _dio.post(
@@ -159,6 +160,7 @@ class ApiClient {
         data: {
           'decision': approve ? 'approve' : 'reject',
           'idempotency_key': idempotencyKey,
+          'confirm_repeat': confirmRepeat,
         },
         options: Options(receiveTimeout: const Duration(seconds: 90)),
       ),

@@ -148,7 +148,13 @@ def test_connection_status_is_user_scoped(api, auth_headers, monkeypatch):
 
 
 def test_callback_errors_do_not_cache_or_expose_state(api):
-    client, _, _ = api
+    client, app, _ = api
+    app.state.settings.google_oauth_client_id = "test-client"
+    app.state.settings.google_oauth_client_secret = "test-secret"
+    app.state.settings.google_oauth_redirect_uri = (
+        "http://localhost:8000/api/v1/integrations/google/callback"
+    )
+    app.state.settings.oauth_token_encryption_key = Fernet.generate_key().decode()
     response = client.get("/api/v1/integrations/google/callback", params={"state": "unknown-state"})
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"

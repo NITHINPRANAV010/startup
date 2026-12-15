@@ -121,6 +121,42 @@ void main() {
     expect(approved, isTrue);
   });
 
+  testWidgets('duplicate email needs a separate repeat confirmation', (
+    tester,
+  ) async {
+    var repeated = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ApprovalRequestCard(
+              action: 'gmail_send_email',
+              parameters: const {
+                'to': ['a@example.test'],
+                'subject': 'Test',
+                'body': 'Synthetic',
+              },
+              expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+              simulated: false,
+              duplicateWarning: true,
+              repeatAvailable: true,
+              onDecision: (_) {},
+              onRepeat: () => repeated = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Potential duplicate:'), findsOneWidget);
+    final approve = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Approve and send email'),
+    );
+    expect(approve.onPressed, isNull);
+    await tester.ensureVisible(find.text('Confirm intentional repeat send'));
+    await tester.tap(find.text('Confirm intentional repeat send'));
+    expect(repeated, isTrue);
+  });
+
   testWidgets('assistant renders a clearly labeled sample workflow', (
     tester,
   ) async {

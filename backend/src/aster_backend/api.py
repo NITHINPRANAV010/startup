@@ -397,6 +397,7 @@ def approval_decision(
         body.idempotency_key,
         registry,
         request.app.state.settings,
+        confirm_repeat=body.confirm_repeat,
     )
 
 

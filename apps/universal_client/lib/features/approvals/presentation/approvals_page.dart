@@ -71,6 +71,11 @@ class ApprovalsPage extends ConsumerWidget {
                 simulated: simulated,
                 contextLabel: 'Task ${approval.taskId}',
                 busy: workspace.refreshing,
+                duplicateWarning: workspace.duplicateApprovalId == approval.id,
+                repeatAvailable: workspace.repeatConfirmationAvailable,
+                onRepeat: () => ref
+                    .read(agentWorkspaceProvider.notifier)
+                    .decide(approval, approve: true, confirmRepeat: true),
                 onDecision: (approve) => ref
                     .read(agentWorkspaceProvider.notifier)
                     .decide(approval, approve: approve),

@@ -90,6 +90,9 @@ class FakeGmailProvider:
         self.uncertain_send = uncertain_send
         self.hide_next_find = False
 
+    def account_identity(self):
+        return "sender@example.test"
+
     def search(self, query, max_results, *, label_name=None, required_marker=None):
         self.search_labels.append(label_name)
         return [
@@ -164,6 +167,7 @@ def _connected_gmail(api, model, monkeypatch, *, scopes=GMAIL_REQUIRED_SCOPES, f
     settings = app.state.settings
     settings.oauth_token_encryption_key = key
     settings.gmail_content_to_gemini_enabled = True
+    settings.gmail_send_enabled = True
     settings.gmail_synthetic_test_only = True
     settings.gmail_synthetic_test_label = "ASTER_SYNTHETIC_TEST"
     settings.google_gmail_oauth_client_id = "gmail-client-id"
@@ -422,7 +426,7 @@ def test_uncertain_gmail_send_can_be_checked_without_resending(api, auth_headers
         headers=auth_headers,
         json={"decision": "approve", "idempotency_key": "gmail-unknown-001"},
     )
-    assert first.json()["status"] == "failed"
+    assert first.json()["status"] == "outcome_unknown"
     assert first.json()["error_code"] == "gmail_send_outcome_unknown"
     assert provider.send_calls == 1
     with app.state.session_factory() as session:
@@ -829,3 +833,232 @@ def test_real_mail_to_gemini_stays_disabled_without_policy_confirmation(
     assert task["error_code"] == "unknown_tool"
     assert not any("gmail_search" in [call.name for calls in [] for call in calls] for _ in [0])
     assert model.observations == [[]]
+
+
+def test_gmail_verifies_rewritten_message_id_using_correlation_header():
+    from aster_backend.gmail import _message_matches, _parse_message, _raw_message
+
+    values = EmailDraftInput.model_validate(EMAIL)
+    operation_id = _message_id("task-rewritten-id", values)
+    raw = _raw_message(operation_id, values)
+    decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    parsed = BytesParser(policy=policy.default).parsebytes(decoded)
+    parsed.replace_header("Message-ID", "<rewritten@example.test>")
+    payload = {
+        "mimeType": "text/plain",
+        "headers": [{"name": name, "value": str(value)} for name, value in parsed.items()],
+        "body": {"data": base64.urlsafe_b64encode(parsed.get_content().encode()).decode()},
+    }
+    assert _parse_message({"payload": payload})["headers"]["message-id"] != operation_id
+    assert _message_matches({"payload": payload}, operation_id, values)
+    payload["headers"] = [h for h in payload["headers"] if h["name"].lower() != "x-aster-task"]
+    assert not _message_matches({"payload": payload}, operation_id, values)
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_duplicate_send_is_blocked_across_tasks_after_success_or_unknown(
+    api, auth_headers, monkeypatch, uncertain
+):
+    provider = FakeGmailProvider(uncertain_send=uncertain)
+    client, app, provider, _ = _connected_gmail(
+        api, GmailWorkflowModel(send=True), monkeypatch, fake=provider
+    )
+    approvals = []
+    for suffix in ("first", "second"):
+        task = client.post(
+            "/api/v1/agent/commands",
+            headers=auth_headers,
+            json={
+                "command": "Prepare synthetic message",
+                "client_request_id": f"duplicate-{suffix}-001",
+            },
+        ).json()
+        approvals.append(task["approval"]["approval_id"])
+    first = client.post(
+        f"/api/v1/approvals/{approvals[0]}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "duplicate-approve-first"},
+    )
+    assert first.status_code == 200
+    assert first.json()["status"] == ("outcome_unknown" if uncertain else "completed")
+    second = client.post(
+        f"/api/v1/approvals/{approvals[1]}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "duplicate-approve-second"},
+    )
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "gmail_duplicate_action_blocked"
+    assert provider.send_calls == 1
+    with app.state.session_factory() as session:
+        from aster_backend.models import GmailExecutionReservation
+
+        reservations = session.scalars(select(GmailExecutionReservation)).all()
+        assert len(reservations) == 1
+        assert "Synthetic" not in reservations[0].fingerprint
+
+
+def test_real_gmail_send_remains_disabled(api, auth_headers, monkeypatch):
+    client, app, provider, _ = _connected_gmail(api, GmailWorkflowModel(send=True), monkeypatch)
+    app.state.settings.app_env = "development"
+    task = client.post(
+        "/api/v1/agent/commands",
+        headers=auth_headers,
+        json={
+            "command": "Prepare synthetic message",
+            "client_request_id": "disabled-real-send-001",
+        },
+    ).json()
+    response = client.post(
+        f"/api/v1/approvals/{task['approval']['approval_id']}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "disabled-send-approval"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "gmail_sending_temporarily_disabled"
+    assert provider.send_calls == 0
+
+
+def test_gmail_fingerprint_is_scoped_to_account_user_and_exact_body():
+    from aster_backend.orchestrator import gmail_action_fingerprint
+
+    key = "test-only-key"
+    first = gmail_action_fingerprint(key, "user-a", "sender@example.test", EMAIL)
+    assert first == gmail_action_fingerprint(key, "user-a", "SENDER@example.test", EMAIL)
+    assert first != gmail_action_fingerprint(key, "user-b", "sender@example.test", EMAIL)
+    assert first != gmail_action_fingerprint(key, "user-a", "other@example.test", EMAIL)
+    assert first != gmail_action_fingerprint(
+        key, "user-a", "sender@example.test", {**EMAIL, "body": EMAIL["body"] + " "}
+    )
+
+
+def test_uncertain_send_with_failed_readback_remains_unknown(api, auth_headers, monkeypatch):
+    class FailingReadback(FakeGmailProvider):
+        def find_by_message_id(self, message_id):
+            if self.send_calls:
+                raise GmailProviderError("gmail_provider_unavailable")
+            return []
+
+    provider = FailingReadback(uncertain_send=True)
+    client, _, provider, _ = _connected_gmail(
+        api, GmailWorkflowModel(send=True), monkeypatch, fake=provider
+    )
+    task = client.post(
+        "/api/v1/agent/commands",
+        headers=auth_headers,
+        json={"command": "Prepare synthetic email", "client_request_id": "readback-failure-001"},
+    ).json()
+    result = client.post(
+        f"/api/v1/approvals/{task['approval']['approval_id']}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "readback-failure-decision"},
+    )
+    assert result.json()["status"] == "outcome_unknown"
+    assert result.json()["error_code"] == "gmail_send_outcome_unknown"
+    assert provider.send_calls == 1
+
+
+def test_repeat_requires_separate_warning_and_confirmation(api, auth_headers, monkeypatch):
+    client, _, provider, _ = _connected_gmail(api, GmailWorkflowModel(send=True), monkeypatch)
+    approvals = []
+    for suffix in ("original", "repeat"):
+        response = client.post(
+            "/api/v1/agent/commands",
+            headers=auth_headers,
+            json={
+                "command": "Prepare synthetic email",
+                "client_request_id": f"intentional-repeat-{suffix}",
+            },
+        )
+        approvals.append(response.json()["approval"]["approval_id"])
+    original = client.post(
+        f"/api/v1/approvals/{approvals[0]}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "original-approval-01"},
+    )
+    assert original.json()["status"] == "completed"
+    warning = client.post(
+        f"/api/v1/approvals/{approvals[1]}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "repeat-approval-01"},
+    )
+    assert warning.status_code == 409
+    assert warning.json()["detail"]["repeat_confirmation_available"] is True
+    assert provider.send_calls == 1
+    confirmation = client.post(
+        f"/api/v1/approvals/{approvals[1]}/decision",
+        headers=auth_headers,
+        json={
+            "decision": "approve",
+            "idempotency_key": "repeat-confirmation-01",
+            "confirm_repeat": True,
+        },
+    )
+    assert confirmation.json()["status"] == "completed"
+    assert provider.send_calls == 2
+
+
+def test_repeat_confirmation_cannot_override_unknown_outcome(api, auth_headers, monkeypatch):
+    fake = FakeGmailProvider(uncertain_send=True)
+    client, _, provider, _ = _connected_gmail(
+        api, GmailWorkflowModel(send=True), monkeypatch, fake=fake
+    )
+    approvals = []
+    for suffix in ("original", "repeat"):
+        response = client.post(
+            "/api/v1/agent/commands",
+            headers=auth_headers,
+            json={
+                "command": "Prepare synthetic email",
+                "client_request_id": f"uncertain-repeat-{suffix}",
+            },
+        )
+        approvals.append(response.json()["approval"]["approval_id"])
+    first = client.post(
+        f"/api/v1/approvals/{approvals[0]}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "uncertain-first-approval"},
+    )
+    assert first.json()["status"] == "outcome_unknown"
+    for key in ("uncertain-warning-01", "uncertain-confirm-01"):
+        response = client.post(
+            f"/api/v1/approvals/{approvals[1]}/decision",
+            headers=auth_headers,
+            json={"decision": "approve", "idempotency_key": key, "confirm_repeat": True},
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"]["repeat_confirmation_available"] is False
+    assert provider.send_calls == 1
+
+
+def test_untracked_historical_send_blocks_new_execution(api, auth_headers, monkeypatch):
+    from aster_backend.models import GmailExecutionReservation
+
+    client, app, provider, _ = _connected_gmail(api, GmailWorkflowModel(send=True), monkeypatch)
+    old = client.post(
+        "/api/v1/agent/commands",
+        headers=auth_headers,
+        json={"command": "Prepare synthetic email", "client_request_id": "historical-original-001"},
+    ).json()
+    sent = client.post(
+        f"/api/v1/approvals/{old['approval']['approval_id']}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "historical-original-approval"},
+    )
+    assert sent.json()["status"] == "completed"
+    with app.state.session_factory() as session:
+        row = session.scalar(select(GmailExecutionReservation))
+        session.delete(row)
+        session.commit()
+    newer = client.post(
+        "/api/v1/agent/commands",
+        headers=auth_headers,
+        json={"command": "Prepare synthetic email", "client_request_id": "historical-new-task-001"},
+    ).json()
+    blocked = client.post(
+        f"/api/v1/approvals/{newer['approval']['approval_id']}/decision",
+        headers=auth_headers,
+        json={"decision": "approve", "idempotency_key": "historical-new-approval"},
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "gmail_historical_send_untracked"
+    assert provider.send_calls == 1

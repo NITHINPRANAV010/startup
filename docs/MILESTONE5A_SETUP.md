@@ -84,3 +84,9 @@ References: [Gmail API scopes](https://developers.google.com/workspace/gmail/api
 - **Not live-verified:** Google Cloud OAuth consent and callback, authorization by a real Gmail account, Google-side token refresh/revoke, real email reading/summarization, a real email send, and Google-side readback.
 - **No billing change:** the current Gemini model and billing configuration are unchanged.
 - **Next step:** configure the Gmail OAuth client locally and manually connect the disposable account. Only after that should a real test email be proposed; sending it still requires your explicit approval in Aster.
+
+## Reliability work in progress
+
+The previously verified Gmail sends were reconciled, but their approved message payloads were erased before fingerprint storage was introduced. The backend now conservatively blocks Gmail execution when an approved historical send lacks a matching reservation; it does not infer or invent fingerprints. This can also restrict later repeated sends when a reservation is reassigned, and needs further design and regression coverage. Real Gmail sending remains disabled.
+
+Isolated PostgreSQL tests previously verified concurrent reservations and mocked approval requests. Restart recovery and the updated historical guard have not yet been verified end to end on PostgreSQL. The currently running Calendar-capable backend is the earlier committed runtime with the Gmail send tool disabled; it does not contain the uncommitted reliability changes.

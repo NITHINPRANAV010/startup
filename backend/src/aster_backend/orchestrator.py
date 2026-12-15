@@ -8,19 +8,26 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aster_backend.agent import AgentModel
 from aster_backend.auth import Actor
 from aster_backend.config import Settings, get_settings
 from aster_backend.events import broker
-from aster_backend.gmail import GmailProviderError
+from aster_backend.gmail import GmailProviderError, GoogleGmailAdapter
 from aster_backend.google_calendar import (
     CalendarProviderError,
     decrypt_tokens,
     encrypt_tokens,
 )
-from aster_backend.models import ApprovalRecord, TaskEventRecord, TaskRecord, utc_now
+from aster_backend.models import (
+    ApprovalRecord,
+    GmailExecutionReservation,
+    TaskEventRecord,
+    TaskRecord,
+    utc_now,
+)
 from aster_backend.schemas import ApprovalSummary, CommandRequest, TaskSnapshot
 from aster_backend.tools import (
     CalendarEventInput,
@@ -31,6 +38,21 @@ from aster_backend.tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def gmail_action_fingerprint(secret: str, user_id: str, account: str, parameters: dict) -> str:
+    canonical = {
+        "user": user_id,
+        "account": account.strip().casefold(),
+        "to": sorted(a.casefold() for a in parameters.get("to", [])),
+        "cc": sorted(a.casefold() for a in parameters.get("cc", [])),
+        "bcc": sorted(a.casefold() for a in parameters.get("bcc", [])),
+        "subject": parameters["subject"],
+        "body": parameters["body"],
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hmac.new(secret.encode(), encoded.encode(), hashlib.sha256).hexdigest()
+
 
 TERMINAL_TASK_STATES = {"completed", "failed", "cancelled", "rejected"}
 
@@ -476,6 +498,8 @@ def decide_approval(
     decision_key: str,
     registry: dict[str, ToolSpec] | None = None,
     settings: Settings | None = None,
+    *,
+    confirm_repeat: bool = False,
 ) -> TaskSnapshot:
     registry = registry or build_tool_registry()
     settings = settings or get_settings()
@@ -523,11 +547,16 @@ def decide_approval(
     if not hmac_compare(recomputed, approval.action_hash):
         raise HTTPException(409, detail={"code": "approval_action_changed"})
 
-    approval.decision_idempotency_key = decision_key
-    approval.decision = decision
-    approval.decided_at = utc_now()
-    approval.status = "approved" if decision == "approve" else "rejected"
+    if decision == "approve" and approval.action_name == "gmail_send_email":
+        # Live sending remains disabled until the reservation and confirmation flow is verified.
+        if settings.app_env != "test" or not settings.gmail_send_enabled:
+            raise HTTPException(503, detail={"code": "gmail_sending_temporarily_disabled"})
+
     if decision == "reject":
+        approval.decision_idempotency_key = decision_key
+        approval.decision = decision
+        approval.decided_at = utc_now()
+        approval.status = "rejected"
         task.status = "rejected"
         append_event(session, task, "approval.rejected", {"approval_id": approval.id})
         scrub_email_approval(approval)
@@ -558,6 +587,126 @@ def decide_approval(
         arguments = spec.input_model.model_validate(action_parameters)
     except ValidationError as exc:
         raise HTTPException(409, detail={"code": "approval_action_invalid"}) from exc
+
+    if spec.name == "gmail_send_email":
+        # Older sends may have had their approved content erased before fingerprints existed.
+        # Without those details, treating a new action as distinct would risk a duplicate.
+        untracked = session.scalar(
+            select(ApprovalRecord.id)
+            .where(
+                ApprovalRecord.user_id == actor.user_id,
+                ApprovalRecord.action_name == "gmail_send_email",
+                ApprovalRecord.status == "approved",
+                ~select(GmailExecutionReservation.id)
+                .where(
+                    GmailExecutionReservation.user_id == actor.user_id,
+                    GmailExecutionReservation.task_id == ApprovalRecord.task_id,
+                )
+                .exists(),
+            )
+            .limit(1)
+        )
+        if untracked is not None:
+            raise HTTPException(409, detail={"code": "gmail_historical_send_untracked"})
+        try:
+            account = (
+                GoogleGmailAdapter(session, settings)._client(actor.user_id).account_identity()
+            )
+        except GmailProviderError:
+            raise HTTPException(
+                502, detail={"code": "gmail_account_identity_unavailable"}
+            ) from None
+        # Refresh may commit; re-lock and revalidate the approval before reserving.
+        approval = session.scalar(
+            select(ApprovalRecord)
+            .where(ApprovalRecord.id == approval_id, ApprovalRecord.user_id == actor.user_id)
+            .with_for_update()
+        )
+        if approval is None or approval.status != "pending":
+            raise HTTPException(409, detail={"code": "approval_already_decided"})
+        if _as_utc(approval.expires_at) <= utc_now() or not hmac_compare(
+            approval.action_hash,
+            action_hash(
+                actor.user_id,
+                approval.action_name,
+                approval_parameters(approval, settings),
+                approval.expires_at,
+                secret=settings.oauth_token_encryption_key,
+            ),
+        ):
+            raise HTTPException(409, detail={"code": "approval_action_changed"})
+        fingerprint = gmail_action_fingerprint(
+            settings.oauth_token_encryption_key, actor.user_id, account, action_parameters
+        )
+        try:
+            with session.begin_nested():
+                session.add(
+                    GmailExecutionReservation(
+                        user_id=actor.user_id, fingerprint=fingerprint, task_id=task.id
+                    )
+                )
+                session.flush()
+        except IntegrityError:
+            reservation = session.scalar(
+                select(GmailExecutionReservation)
+                .where(
+                    GmailExecutionReservation.user_id == actor.user_id,
+                    GmailExecutionReservation.fingerprint == fingerprint,
+                )
+                .with_for_update()
+            )
+            if reservation is None:
+                raise HTTPException(
+                    409, detail={"code": "gmail_duplicate_action_blocked"}
+                ) from None
+            previous = session.scalar(
+                select(TaskRecord).where(
+                    TaskRecord.id == reservation.task_id, TaskRecord.user_id == actor.user_id
+                )
+            )
+            verified = bool(
+                previous
+                and previous.status == "completed"
+                and previous.result
+                and previous.result.get("verified") is True
+            )
+            warning = session.scalar(
+                select(TaskEventRecord)
+                .where(
+                    TaskEventRecord.task_id == task.id,
+                    TaskEventRecord.event_type == "gmail.duplicate_warning",
+                )
+                .order_by(TaskEventRecord.sequence.desc())
+            )
+            acknowledged = bool(
+                warning
+                and warning.data.get("previous_task_id") == reservation.task_id
+                and warning.data.get("fingerprint") == fingerprint
+            )
+            if not verified or not confirm_repeat or not acknowledged:
+                append_event(
+                    session,
+                    task,
+                    "gmail.duplicate_warning",
+                    {
+                        "previous_task_id": reservation.task_id,
+                        "fingerprint": fingerprint,
+                        "repeat_confirmation_available": verified,
+                    },
+                )
+                raise HTTPException(
+                    409,
+                    detail={
+                        "code": "gmail_duplicate_action_blocked",
+                        "repeat_confirmation_available": verified,
+                    },
+                ) from None
+            reservation.task_id = task.id
+            session.flush()
+    approval.decision_idempotency_key = decision_key
+    approval.decision = decision
+    approval.decided_at = utc_now()
+    approval.status = "approved"
 
     task.status = "executing"
     session.commit()
@@ -593,6 +742,7 @@ def decide_approval(
                 else "gmail_integration_failed"
             )
             if task.error_code == "gmail_send_outcome_unknown":
+                task.status = "outcome_unknown"
                 approval.expires_at = utc_now() + timedelta(
                     hours=settings.gmail_reconciliation_retention_hours
                 )
@@ -604,12 +754,13 @@ def decide_approval(
             "calendar_read_failed",
         }:
             task.error_code = "execution_outcome_unknown"
+            task.status = "outcome_unknown"
         elif isinstance(exc, CalendarProviderError) and str(exc) == "calendar_slot_unavailable":
             task.error_code = "calendar_slot_unavailable"
         else:
             task.error_code = "integration_failed"
-        append_event(session, task, "tool.failed", {"tool": spec.name, "code": task.error_code})
-        append_event(session, task, "task.failed", {"code": task.error_code})
+        event = "task.outcome_unknown" if task.status == "outcome_unknown" else "task.failed"
+        append_event(session, task, event, {"tool": spec.name, "code": task.error_code})
         logger.warning(
             "tool execution failed", extra={"task_id": task.id, "error_code": task.error_code}
         )

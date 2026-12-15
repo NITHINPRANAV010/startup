@@ -97,6 +97,12 @@ class GmailApiClient:
             None,
         )
 
+    def account_identity(self) -> str:
+        email = self._request("GET", "/users/me/profile").get("emailAddress")
+        if not isinstance(email, str) or not email.strip() or "@" not in email:
+            raise GmailProviderError("gmail_account_identity_unavailable")
+        return email.strip().casefold()
+
     def search(
         self,
         query: str,
@@ -180,6 +186,15 @@ class GmailApiClient:
         query = f"rfc822msgid:{message_id.strip('<>')}"
         params = {"q": query, "maxResults": "5"}
         data = self._request("GET", "/users/me/messages", params=params)
+        messages = data.get("messages", [])
+        if not isinstance(messages, list):
+            raise GmailProviderError("gmail_invalid_response")
+        return [item["id"] for item in messages if isinstance(item, dict) and item.get("id")]
+
+    def recent_sent_message_ids(self) -> list[str]:
+        data = self._request(
+            "GET", "/users/me/messages", params={"labelIds": "SENT", "maxResults": "100"}
+        )
         messages = data.get("messages", [])
         if not isinstance(messages, list):
             raise GmailProviderError("gmail_invalid_response")
@@ -317,7 +332,11 @@ class GoogleGmailAdapter:
             if str(exc) != "gmail_send_outcome_unknown":
                 raise
             # Reconcile one uncertain POST by its deterministic RFC Message-ID. Never resend here.
-            existing = self._find_and_verify(client, operation_id, values)
+            try:
+                existing = self._find_and_verify(client, operation_id, values)
+            except GmailProviderError:
+                # A failed readback cannot establish whether the write happened.
+                raise GmailProviderError("gmail_send_outcome_unknown") from None
             if existing:
                 return _verified_result(deduplicated=True)
             raise GmailProviderError("gmail_send_outcome_unknown") from None
@@ -337,11 +356,13 @@ class GoogleGmailAdapter:
     def _find_and_verify(
         self, client: GmailApiClient, operation_id: str, values: EmailDraftInput
     ) -> bool:
-        for google_id in client.find_by_message_id(operation_id):
+        ids = client.find_by_message_id(operation_id)
+        if not ids and hasattr(client, "recent_sent_message_ids"):
+            ids = client.recent_sent_message_ids()
+        for google_id in ids:
             message = client.get_message(google_id)
             if _message_matches(message, operation_id, values):
                 return True
-            raise GmailProviderError("gmail_duplicate_conflict")
         return False
 
     def _scopes(self, user_id: str) -> list[str]:
@@ -390,7 +411,10 @@ def _message_matches(message: dict[str, Any], message_id: str, values: EmailDraf
     parsed = _parse_message(message)
     headers = parsed["headers"]
     return (
-        headers.get("message-id", "").strip() == message_id
+        (
+            headers.get("message-id", "").strip() == message_id
+            or headers.get("x-aster-task", "") == hashlib.sha256(message_id.encode()).hexdigest()
+        )
         and headers.get("subject", "") == values.subject
         and _addresses(headers.get("to", "")) == _addresses(", ".join(values.to))
         and _addresses(headers.get("cc", "")) == _addresses(", ".join(values.cc))

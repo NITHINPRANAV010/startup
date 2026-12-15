@@ -28,3 +28,7 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 - Use mocks for tests or blocked credentials only; label simulated behavior in UI and documentation. Do not mark a real integration complete until an external result is verified.
 - Run `dart format`, `flutter analyze`, tests, and available platform builds for implementation milestones. Report unavailable toolchains and blocked targets accurately.
 - Prefer simple, affordable implementations. Do not introduce multiple agents, vector databases, extra services, or empty modules without a demonstrated need.
+
+## Product roadmap priorities
+
+After verified Gmail reliability, prioritize autonomous browser interaction (Milestone 6), then native application interaction (7), reminders and persistent automation (8), real-time voice (9), personal memory (10), smart home and IoT (11), native releases (12), and a wearable wristband (13). Do not begin Milestone 6 implementation before its plan is approved.

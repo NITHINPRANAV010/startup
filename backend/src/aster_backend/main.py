@@ -113,12 +113,25 @@ def create_app(
                 )
             ).all()
             for task in interrupted:
-                task.status = "failed"
-                task.error_code = "execution_interrupted_unknown"
+                gmail_approval = session.scalar(
+                    select(ApprovalRecord).where(
+                        ApprovalRecord.task_id == task.id,
+                        ApprovalRecord.action_name == "gmail_send_email",
+                        ApprovalRecord.status == "approved",
+                        ApprovalRecord.encrypted_parameters.is_not(None),
+                    )
+                )
+                uncertain = task.status in {"executing", "verifying"}
+                task.status = "outcome_unknown" if uncertain else "failed"
+                task.error_code = (
+                    "gmail_send_outcome_unknown"
+                    if uncertain and gmail_approval
+                    else "execution_interrupted_unknown"
+                )
                 append_event(
                     session,
                     task,
-                    "task.failed",
+                    "task.outcome_unknown" if uncertain else "task.failed",
                     {
                         "code": task.error_code,
                         "message": "Backend restarted mid-task; no automatic retry was attempted.",

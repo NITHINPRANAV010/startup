@@ -59,6 +59,7 @@ class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["approve", "reject"]
     idempotency_key: str = Field(min_length=8, max_length=128)
+    confirm_repeat: bool = False
 
 
 class EventTicketRequest(BaseModel):

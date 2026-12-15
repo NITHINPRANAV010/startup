@@ -28,6 +28,8 @@ class AgentWorkspaceState {
     this.events = const [],
     this.submitting = false,
     this.refreshing = false,
+    this.duplicateApprovalId,
+    this.repeatConfirmationAvailable = false,
   });
 
   final bool backendOnline;
@@ -40,6 +42,8 @@ class AgentWorkspaceState {
   final List<TaskEventEnvelope> events;
   final bool submitting;
   final bool refreshing;
+  final String? duplicateApprovalId;
+  final bool repeatConfirmationAvailable;
 
   AgentWorkspaceState copyWith({
     bool? backendOnline,
@@ -54,6 +58,9 @@ class AgentWorkspaceState {
     List<TaskEventEnvelope>? events,
     bool? submitting,
     bool? refreshing,
+    String? duplicateApprovalId,
+    bool clearDuplicate = false,
+    bool? repeatConfirmationAvailable,
   }) => AgentWorkspaceState(
     backendOnline: backendOnline ?? this.backendOnline,
     authReady: authReady ?? this.authReady,
@@ -65,6 +72,12 @@ class AgentWorkspaceState {
     events: events ?? this.events,
     submitting: submitting ?? this.submitting,
     refreshing: refreshing ?? this.refreshing,
+    duplicateApprovalId: clearDuplicate
+        ? null
+        : duplicateApprovalId ?? this.duplicateApprovalId,
+    repeatConfirmationAvailable: clearDuplicate
+        ? false
+        : repeatConfirmationAvailable ?? this.repeatConfirmationAvailable,
   );
 }
 
@@ -198,6 +211,7 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
   Future<void> decide(
     ApprovalInboxItem approval, {
     required bool approve,
+    bool confirmRepeat = false,
   }) async {
     final previous = state.asData?.value;
     if (previous == null) return;
@@ -207,9 +221,24 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
         approval.id,
         approve: approve,
         idempotencyKey: createRequestId(),
+        confirmRepeat: confirmRepeat,
       );
       state = AsyncData(await _load(current: task));
     } on DioException catch (error) {
+      final data = error.response?.data;
+      final detail = data is Map ? data['detail'] : null;
+      if (detail is Map && detail['code'] == 'gmail_duplicate_action_blocked') {
+        state = AsyncData(
+          previous.copyWith(
+            refreshing: false,
+            duplicateApprovalId: approval.id,
+            repeatConfirmationAvailable:
+                detail['repeat_confirmation_available'] == true,
+            message: 'A matching email was already attempted. Review its outcome before sending again.',
+          ),
+        );
+        return;
+      }
       state = AsyncData(
         previous.copyWith(
           refreshing: false,

@@ -470,6 +470,34 @@ class _TaskWorkflow extends ConsumerWidget {
                   expiresAt: task.approval!.expiresAt,
                   simulated: task.simulated,
                   busy: approvalBusy,
+                  duplicateWarning:
+                      ref
+                          .watch(agentWorkspaceProvider)
+                          .asData
+                          ?.value
+                          .duplicateApprovalId ==
+                      task.approval!.id,
+                  repeatAvailable:
+                      ref
+                          .watch(agentWorkspaceProvider)
+                          .asData
+                          ?.value
+                          .repeatConfirmationAvailable ==
+                      true,
+                  onRepeat: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .decide(
+                        ApprovalInboxItem(
+                          id: task.approval!.id,
+                          taskId: task.id,
+                          action: task.approval!.action,
+                          parameters: task.approval!.parameters,
+                          expiresAt: task.approval!.expiresAt,
+                          status: task.approval!.status,
+                        ),
+                        approve: true,
+                        confirmRepeat: true,
+                      ),
                   onDecision: (approve) =>
                       approve ? onApprove?.call() : onReject?.call(),
                 ),
@@ -702,8 +730,10 @@ String _statusLabel(TaskStatus status) => switch (status) {
   TaskStatus.waitingForApproval => 'Waiting for approval',
   TaskStatus.executing => 'Executing',
   TaskStatus.verifying => 'Verifying',
+  TaskStatus.verificationPending => 'Verification pending',
+  TaskStatus.outcomeUnknown => 'Outcome unknown',
   TaskStatus.completed => 'Completed',
-  TaskStatus.failed => 'Failed safely',
+  TaskStatus.failed => 'Failed',
   TaskStatus.cancelled => 'Cancelled',
   TaskStatus.rejected => 'Rejected',
   TaskStatus.unknown => 'Unknown state',

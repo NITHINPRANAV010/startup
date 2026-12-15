@@ -199,7 +199,7 @@ def test_readback_mismatch_never_claims_success(connected, auth_headers, monkeyp
         headers=auth_headers,
         json={"decision": "approve", "idempotency_key": "google-approval-004"},
     ).json()
-    assert result["status"] == "failed"
+    assert result["status"] == "outcome_unknown"
     assert result["error_code"] == "execution_outcome_unknown"
     assert google.inserts == 1
 
