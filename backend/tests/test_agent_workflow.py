@@ -302,3 +302,39 @@ def test_websocket_replays_persisted_events_with_one_time_ticket(api, auth_heade
 
     history = client.get("/api/v1/events", headers=auth_headers).json()["items"]
     assert any(event["type"] == "approval.required" for event in history)
+
+
+def test_cancelled_task_does_not_execute_model_action_arriving_after_cancel(api, auth_headers):
+    client, app, _ = api
+
+    class CancelDuringPlanning:
+        mode = "mock"
+
+        def next_turn(self, command, tools, observations):
+            with app.state.session_factory() as session:
+                task = session.scalar(select(TaskRecord).where(TaskRecord.command == command))
+                task.status = "cancelled"
+                session.commit()
+            return ModelTurn(
+                "",
+                [
+                    ProposedToolCall(
+                        "calendar_availability",
+                        {
+                            "date": "2030-01-01",
+                            "time_window": "evening",
+                            "duration_minutes": 30,
+                            "timezone": "Asia/Kolkata",
+                        },
+                    )
+                ],
+            )
+
+    app.state.agent_model = CancelDuringPlanning()
+    task = _submit(client, auth_headers, "cancel-during-planning-001").json()
+    assert task["status"] == "cancelled"
+    with app.state.session_factory() as session:
+        events = session.scalars(
+            select(TaskEventRecord).where(TaskEventRecord.task_id == task["task_id"])
+        ).all()
+        assert not any(event.event_type == "tool.started" for event in events)

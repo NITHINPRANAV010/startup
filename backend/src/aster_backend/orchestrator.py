@@ -222,11 +222,19 @@ def start_task(
 
     try:
         for _ in range(settings.max_agent_turns):
+            session.refresh(task)
+            if task.status == "cancelled" or task.cancellation_requested:
+                return task_snapshot(session, task, settings)
             turn = model.next_turn(
                 task.command,
                 [registry[name].llm_declaration() for name in sorted(registry)],
                 observations,
             )
+            # Cancellation can arrive while the model request is in flight. Never execute
+            # an action selected by a response that arrived after cancellation.
+            session.refresh(task)
+            if task.status == "cancelled" or task.cancellation_requested:
+                return task_snapshot(session, task, settings)
             task.input_tokens += turn.input_tokens
             task.output_tokens += turn.output_tokens
             if (
