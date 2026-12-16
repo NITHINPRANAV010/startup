@@ -127,7 +127,7 @@ class ApiClient {
           await _dio.post(
             '/api/v1/agent/commands',
             data: request.toJson(),
-            options: Options(receiveTimeout: const Duration(seconds: 180)),
+            options: Options(receiveTimeout: const Duration(seconds: 660)),
           ),
         ),
       );
@@ -182,11 +182,58 @@ class ApiClient {
   Future<TaskSnapshot> controlBrowserTask(
     String taskId, {
     required String action,
+    bool saveSession = false,
   }) async => TaskSnapshot.fromJson(
     _object(
       await _dio.post(
         '/api/v1/tasks/$taskId/browser-control',
-        data: {'action': action},
+        data: {'action': action, 'save_session': saveSession},
+      ),
+    ),
+  );
+
+  Future<TaskSnapshot> sendBrowserInput(
+    String taskId,
+    Map<String, Object?> input,
+  ) async => TaskSnapshot.fromJson(
+    _object(
+      await _dio.post('/api/v1/tasks/$taskId/browser-input', data: input),
+    ),
+  );
+
+  Future<Uint8List> getBrowserPrivateFrame(String taskId) async {
+    final response = await _dio.get<List<int>>(
+      '/api/v1/tasks/$taskId/browser-private-frame',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(response.data ?? const []);
+  }
+
+  Future<List<BrowserSavedSession>> getBrowserSavedSessions() async {
+    final response = _object(await _dio.get('/api/v1/browser-sessions'));
+    final items = response['items'] as List<Object?>? ?? const [];
+    return items
+        .whereType<Map>()
+        .map(
+          (item) => BrowserSavedSession.fromJson(
+            item.map((key, value) => MapEntry(key.toString(), value)),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> deleteBrowserSavedSession(String sessionId) async {
+    await _dio.delete('/api/v1/browser-sessions/$sessionId');
+  }
+
+  Future<TaskSnapshot> useBrowserSavedSession(
+    String taskId,
+    String sessionId,
+  ) async => TaskSnapshot.fromJson(
+    _object(
+      await _dio.post(
+        '/api/v1/tasks/$taskId/browser-saved-session',
+        data: {'session_id': sessionId},
       ),
     ),
   );

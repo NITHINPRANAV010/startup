@@ -1,6 +1,6 @@
 # Milestone 6: Autonomous Browser Use — proposed plan
 
-Status: approved. Milestone 6A is complete and user-accepted; Milestone 6B is the active implementation. Gmail sending remains disabled while its historical safety restriction is unresolved.
+Status: Milestones 6A–6C are complete. Milestone 6D — Seamless Handoff is active; automated private-input and continuation checks pass, and the user's manual acceptance remains pending. Real Gmail sending remains disabled under its existing safety restriction.
 
 ## Goal and boundaries
 
@@ -29,7 +29,7 @@ A user asks Aster to complete a website task. The backend plans, opens an isolat
 4. **Real-site pilot:** with explicit user authorization, test one low-risk workflow on a supported site. Record independent outcome evidence; do not use purchases or payments.
 5. **Hardening:** evaluate adversarial prompt injection, redirects, session isolation, trace redaction, browser crashes, slow sites, accessibility and costs before widening access.
 
-Milestone 6A delivered the authenticated controlled-site read-only slice. Milestone 6B adds accessible DOM actions, conditional screenshot understanding, live redacted frames and cooperative browser controls. External-site browsing, user browser profiles, login handoff, uploads/downloads, purchases, and other consequential actions remain out of scope until separately reviewed.
+Milestone 6A delivered the authenticated controlled-site read-only slice. Milestone 6B added accessible DOM actions, conditional screenshot understanding, live redacted frames, and cooperative browser controls. Milestone 6C added exact-approval synthetic movie booking. Milestone 6D adds private owner control for authentication and task continuation on the same Playwright page, with explicit opt-in encrypted state for the controlled fixture only. External-site browsing, real-site browser profiles, uploads/downloads, purchases, and other consequential actions remain out of scope until separately reviewed.
 
 ## Costs and acceptance
 

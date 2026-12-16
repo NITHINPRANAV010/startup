@@ -71,14 +71,22 @@ void main() {
         'sequence': 7,
         'browser_active': true,
         'browser_paused': true,
+        'browser_control_mode': 'takeover_required',
+        'browser_intervention_reason': 'login_required',
         'cancellation_requested': false,
       });
 
       expect(snapshot.browserActive, isTrue);
       expect(snapshot.browserPaused, isTrue);
+      expect(snapshot.browserControlMode, 'takeover_required');
+      expect(snapshot.browserInterventionReason, 'login_required');
       expect(snapshot.cancellationRequested, isFalse);
       expect(snapshot.copyWith().browserPaused, isTrue);
       expect(snapshot.toJson()['browser_active'], isTrue);
+      expect(
+        snapshot.toJson()['browser_intervention_reason'],
+        'login_required',
+      );
     });
 
     test(

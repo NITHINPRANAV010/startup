@@ -178,6 +178,8 @@ class TaskSnapshot {
     this.simulated = false,
     this.browserActive = false,
     this.browserPaused = false,
+    this.browserControlMode = 'agent',
+    this.browserInterventionReason,
     this.cancellationRequested = false,
     this.inputTokens = 0,
     this.outputTokens = 0,
@@ -200,6 +202,8 @@ class TaskSnapshot {
   final bool simulated;
   final bool browserActive;
   final bool browserPaused;
+  final String browserControlMode;
+  final String? browserInterventionReason;
   final bool cancellationRequested;
   final int inputTokens;
   final int outputTokens;
@@ -235,6 +239,8 @@ class TaskSnapshot {
       simulated: json['simulated'] as bool? ?? false,
       browserActive: json['browser_active'] as bool? ?? false,
       browserPaused: json['browser_paused'] as bool? ?? false,
+      browserControlMode: json['browser_control_mode'] as String? ?? 'agent',
+      browserInterventionReason: json['browser_intervention_reason'] as String?,
       cancellationRequested: json['cancellation_requested'] as bool? ?? false,
       inputTokens: json['input_tokens'] as int? ?? 0,
       outputTokens: json['output_tokens'] as int? ?? 0,
@@ -261,6 +267,8 @@ class TaskSnapshot {
     simulated: simulated,
     browserActive: browserActive,
     browserPaused: browserPaused,
+    browserControlMode: browserControlMode,
+    browserInterventionReason: browserInterventionReason,
     cancellationRequested: cancellationRequested,
     inputTokens: inputTokens,
     outputTokens: outputTokens,
@@ -284,6 +292,8 @@ class TaskSnapshot {
     'simulated': simulated,
     'browser_active': browserActive,
     'browser_paused': browserPaused,
+    'browser_control_mode': browserControlMode,
+    'browser_intervention_reason': browserInterventionReason,
     'cancellation_requested': cancellationRequested,
     'input_tokens': inputTokens,
     'output_tokens': outputTokens,
@@ -344,4 +354,25 @@ class TaskEventEnvelope {
     'type': type,
     'data': data,
   };
+}
+
+class BrowserSavedSession {
+  const BrowserSavedSession({
+    required this.id,
+    required this.site,
+    required this.expiresAt,
+  });
+
+  final String id;
+  final String site;
+  final DateTime expiresAt;
+
+  factory BrowserSavedSession.fromJson(Map<String, Object?> json) =>
+      BrowserSavedSession(
+        id: json['id'] as String? ?? '',
+        site: json['site'] as String? ?? '',
+        expiresAt:
+            DateTime.tryParse(json['expires_at'] as String? ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
 }

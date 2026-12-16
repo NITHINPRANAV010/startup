@@ -11,7 +11,7 @@
   const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate()+1);
   const dateValue = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth()+1).padStart(2,'0')}-${String(tomorrow.getDate()).padStart(2,'0')}`;
   const dateText = tomorrow.toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-  const state = {movie:null,theatre:theaters[0],date:dateValue,dateText,show:null,seats:[],step:'movies'};
+  const state = {movie:null,theatre:theaters[0],date:dateValue,dateText,show:null,seats:[],step:'movies',authenticated:localStorage.getItem('aster_fixture_auth')==='true'};
   const el = (tag, text, attrs={}) => {const node=document.createElement(tag);if(tag.toLowerCase()==='button'&&!('type'in attrs))node.type='button';if(text)node.textContent=text;Object.entries(attrs).forEach(([k,v])=>node.setAttribute(k,v));return node;};
   const select = (label, name, values, selected) => {
     const wrap=el('label',label);const control=el('select','',{name,'aria-label':label});
@@ -54,8 +54,22 @@
         grid.appendChild(button);
       }});app.appendChild(grid);
       app.appendChild(el('p',`${state.seats.length} seat(s) selected · ${state.seats.length*state.show.unit_price} total`,{class:'meta'}));
-      const review=chooseButton('Review booking','review-booking',()=>{state.step='summary';render();});review.disabled=state.seats.length<1||state.seats.length>4;app.appendChild(review);
+      const review=chooseButton('Review booking','review-booking',()=>{state.step=state.authenticated?'summary':'login';render();});review.disabled=state.seats.length<1||state.seats.length>4;app.appendChild(review);
       app.appendChild(chooseButton('Change showtime','back-showtime',()=>{state.step='show';render();}));return;
+    }
+    if(state.step==='login'){
+      app.append(el('h2','Sign in to continue'),el('p','Synthetic account · no external service',{class:'meta'}));
+      const email=el('input','',{type:'text',name:'username',autocomplete:'username','aria-label':'Email'});
+      const password=el('input','',{type:'password',name:'password',autocomplete:'current-password','aria-label':'Password'});
+      const form=el('div');
+      form.append(el('label','Email'),email,el('label','Password'),password);
+      const error=el('p','',{id:'login-error',class:'meta','aria-live':'polite'});
+      const submit=chooseButton('Sign in','synthetic-login',()=>{
+        if(email.value==='demo@aster.test'&&password.value==='aster-demo-6d'){
+          localStorage.setItem('aster_fixture_auth','true');state.authenticated=true;state.step='summary';render();
+        }else{error.textContent='Sign-in details did not match. Try again.';password.focus();}
+      });
+      app.append(form,error,submit,chooseButton('Back to seats','back-seats-from-login',()=>{state.step='seats';render();}));email.focus();return;
     }
     if(state.step==='summary'){
       const seats=[...state.seats].sort();
@@ -65,9 +79,14 @@
       app.appendChild(chooseButton('Change seats','back-seats',()=>{state.step='seats';render();}));return;
     }
   };
+  window.asterReloadFixtureAuthentication=()=>{
+    state.authenticated=localStorage.getItem('aster_fixture_auth')==='true';
+    if(state.authenticated&&state.step==='login'){state.step='summary';render();}
+  };
   window.asterMovieSummary=null;
-  window.asterLoadApprovedBooking=(details)=>{
+  window.asterLoadApprovedBooking=(details,authenticated=false)=>{
     const app=document.getElementById('app');app.replaceChildren();
+    if(!authenticated){app.append(el('h1','Sign in required'),el('p','Authentication must be completed before checkout.'));return;}
     app.append(el('span','SIMULATED · NO PAYMENT',{class:'badge'}),el('h1','Review approved booking'),el('p',details.movie_name),el('p',details.theatre_name),el('p',`${details.show_date_label} · ${details.showtime}`),el('p',`Seats ${details.seats.join(', ')}`),el('h2',`₹${details.total_price} total`));
     const button=el('button','Confirm simulated booking',{'data-aster-approval-required':'true'});
     button.addEventListener('click',()=>{

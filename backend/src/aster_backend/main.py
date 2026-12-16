@@ -5,12 +5,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import sessionmaker
 
 from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
-from aster_backend.browser_workspace import BrowserScreenshotStore
+from aster_backend.browser_workspace import BrowserScreenshotStore, BrowserTakeoverStore
 from aster_backend.config import Settings, get_settings
 from aster_backend.db import create_database_engine, run_migrations
 from aster_backend.google_oauth_api import gmail_router
@@ -18,6 +18,7 @@ from aster_backend.google_oauth_api import router as google_oauth_router
 from aster_backend.logging_config import configure_logging
 from aster_backend.models import (
     ApprovalRecord,
+    BrowserSavedSessionRecord,
     MovieBookingReservationRecord,
     TaskRecord,
     utc_now,
@@ -29,9 +30,14 @@ logger = logging.getLogger(__name__)
 
 
 def scrub_expired_gmail_payloads(session_factory) -> int:
-    """Erase encrypted email payloads after their approval/reconciliation window."""
+    """Erase expired encrypted private data in one bounded database transaction."""
     with session_factory() as session:
         session.info["is_admin"] = True
+        session.execute(
+            delete(BrowserSavedSessionRecord).where(
+                BrowserSavedSessionRecord.expires_at <= utc_now()
+            )
+        )
         expired = session.scalars(
             select(ApprovalRecord)
             .where(
@@ -60,13 +66,26 @@ def scrub_expired_gmail_payloads(session_factory) -> int:
         return count
 
 
-async def _gmail_payload_cleanup_loop(session_factory) -> None:
+def purge_expired_browser_sessions(session_factory) -> int:
+    """Delete only encrypted browser state whose retention window has elapsed."""
+    with session_factory() as session:
+        session.info["is_admin"] = True
+        result = session.execute(
+            delete(BrowserSavedSessionRecord).where(
+                BrowserSavedSessionRecord.expires_at <= utc_now()
+            )
+        )
+        session.commit()
+        return result.rowcount or 0
+
+
+async def _expired_private_data_cleanup_loop(session_factory) -> None:
     try:
         while True:
             try:
                 await asyncio.to_thread(scrub_expired_gmail_payloads, session_factory)
             except Exception:
-                logger.warning("expired Gmail approval cleanup failed; will retry")
+                logger.warning("expired private data cleanup failed; will retry")
             await asyncio.sleep(60)
     except asyncio.CancelledError:
         raise
@@ -150,6 +169,20 @@ def create_app(
                     task.error_code = "browser_interrupted"
                     task.browser_active = False
                     task.browser_paused = False
+                    task.browser_control_mode = "closed"
+                    task.browser_intervention_reason = None
+                    append_event(
+                        session,
+                        task,
+                        "browser.session_lost",
+                        {
+                            "code": "browser_session_lost",
+                            "message": (
+                                "The browser context ended during restart. Aster did not replay "
+                                "the task; start a new task only after reviewing its history."
+                            ),
+                        },
+                    )
                     append_event(
                         session,
                         task,
@@ -187,7 +220,7 @@ def create_app(
                         "message": "Backend restarted mid-task; no automatic retry was attempted.",
                     },
                 )
-        payload_cleaner = asyncio.create_task(_gmail_payload_cleanup_loop(session_factory))
+        payload_cleaner = asyncio.create_task(_expired_private_data_cleanup_loop(session_factory))
         try:
             yield
         finally:
@@ -209,12 +242,13 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.agent_model = model
     app.state.browser_screenshots = BrowserScreenshotStore()
+    app.state.browser_handoffs = BrowserTakeoverStore()
     app.state.tool_registry = build_tool_registry()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 

@@ -47,6 +47,9 @@ class TaskRecord(Base):
     cancellation_requested: Mapped[bool] = mapped_column(default=False, nullable=False)
     browser_active: Mapped[bool] = mapped_column(default=False, nullable=False)
     browser_paused: Mapped[bool] = mapped_column(default=False, nullable=False)
+    browser_control_mode: Mapped[str] = mapped_column(String(24), default="agent", nullable=False)
+    browser_intervention_reason: Mapped[str | None] = mapped_column(String(80))
+    browser_checkpoint: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
@@ -143,6 +146,20 @@ class GoogleGmailConnectionRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+
+
+class BrowserSavedSessionRecord(Base):
+    __tablename__ = "browser_saved_sessions"
+    __table_args__ = (UniqueConstraint("user_id", "site"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    site: Mapped[str] = mapped_column(String(80), nullable=False)
+    encrypted_state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class GmailExecutionReservation(Base):

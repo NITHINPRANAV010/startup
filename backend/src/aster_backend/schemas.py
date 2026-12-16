@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class CommandRequest(BaseModel):
@@ -45,6 +45,10 @@ class TaskSnapshot(BaseModel):
     simulated: bool
     browser_active: bool = False
     browser_paused: bool = False
+    browser_control_mode: Literal[
+        "agent", "takeover_required", "human", "resume_requested", "closed"
+    ] = "agent"
+    browser_intervention_reason: str | None = None
     cancellation_requested: bool = False
     input_tokens: int = 0
     output_tokens: int = 0
@@ -77,7 +81,48 @@ class EventTicketResponse(BaseModel):
 
 class BrowserControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["pause", "resume"]
+    action: Literal["pause", "resume", "take_control"]
+    save_session: bool = False
+
+
+class BrowserInputRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["click", "tap", "scroll", "key", "text"]
+    x: float | None = Field(default=None, ge=0, le=1280)
+    y: float | None = Field(default=None, ge=0, le=800)
+    direction: Literal["up", "down"] | None = None
+    key: (
+        Literal[
+            "Enter",
+            "Tab",
+            "Escape",
+            "Backspace",
+            "Control+A",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+        ]
+        | None
+    ) = None
+    text: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_action_payload(self):
+        if self.action in {"click", "tap"} and (self.x is None or self.y is None):
+            raise ValueError("browser_pointer_coordinates_required")
+        if self.action == "scroll" and self.direction is None:
+            raise ValueError("browser_scroll_direction_required")
+        if self.action == "key" and self.key is None:
+            raise ValueError("browser_key_required")
+        if self.action == "text" and self.text is None:
+            raise ValueError("browser_text_required")
+        return self
+
+
+class BrowserSavedSessionUseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=36, max_length=36)
 
 
 class EventEnvelope(BaseModel):

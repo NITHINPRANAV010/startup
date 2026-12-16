@@ -21,6 +21,7 @@ node_modules/
 
 # Secrets, credentials, and environment files: never commit these
 .env*
+backend.env
 secrets/
 credentials*.json
 service-account*.json

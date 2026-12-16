@@ -4,7 +4,7 @@ import logging
 import os
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import (
@@ -31,10 +31,16 @@ from aster_backend.gmail import (
     GoogleGmailAdapter,
     gmail_audit_summary,
 )
-from aster_backend.google_calendar import REQUIRED_SCOPES
+from aster_backend.google_calendar import (
+    REQUIRED_SCOPES,
+    CalendarProviderError,
+    decrypt_tokens,
+    encrypt_tokens,
+)
 from aster_backend.google_calendar_adapter import GoogleCalendarAdapter
 from aster_backend.models import (
     ApprovalRecord,
+    BrowserSavedSessionRecord,
     GoogleCalendarConnectionRecord,
     GoogleGmailConnectionRecord,
     MovieBookingReservationRecord,
@@ -55,6 +61,8 @@ from aster_backend.orchestrator import (
 from aster_backend.schemas import (
     ApprovalDecisionRequest,
     BrowserControlRequest,
+    BrowserInputRequest,
+    BrowserSavedSessionUseRequest,
     CommandRequest,
     EventTicketRequest,
     EventTicketResponse,
@@ -107,6 +115,122 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
     if local_browsers.is_dir():
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(local_browsers))
 
+    def handoff_callbacks(task):
+        def intervention(reason: str, page: dict):
+            session.refresh(task)
+            task.status = "waiting_for_input"
+            task.browser_paused = True
+            task.browser_control_mode = "takeover_required"
+            task.browser_intervention_reason = reason
+            task.browser_checkpoint = {
+                **(task.browser_checkpoint or {}),
+                "current_path": page.get("path"),
+                "intervention_reason": reason,
+            }
+            session.commit()
+            append_event(
+                session,
+                task,
+                "browser.intervention_required",
+                {"reason": reason, "path": page.get("path"), "private_mode": True},
+            )
+
+        def user_action(action_name: str):
+            session.refresh(task)
+            if task.status == "cancelled" or task.cancellation_requested:
+                return
+            append_event(
+                session,
+                task,
+                "browser.user_action",
+                {"action": action_name, "input_content_recorded": False},
+            )
+
+        def resumed(browser, save_session: bool):
+            session.refresh(task)
+            if save_session:
+                try:
+                    key = request.app.state.settings.oauth_token_encryption_key
+                    if not key:
+                        raise ValueError("browser_session_encryption_unavailable")
+                    state = browser.storage_state()
+                    encoded_size = len(str(state).encode("utf-8"))
+                    if encoded_size > 64_000:
+                        raise ValueError("browser_saved_session_too_large")
+                    if any(
+                        origin.get("origin") != "https://aster-test.invalid"
+                        for origin in state.get("origins", [])
+                    ) or any(
+                        cookie.get("domain", "").lstrip(".") != "aster-test.invalid"
+                        for cookie in state.get("cookies", [])
+                    ):
+                        raise ValueError("browser_saved_session_site_mismatch")
+                    record = session.scalar(
+                        select(BrowserSavedSessionRecord).where(
+                            BrowserSavedSessionRecord.user_id == task.user_id,
+                            BrowserSavedSessionRecord.site == "aster-cinema",
+                        )
+                    )
+                    encrypted = encrypt_tokens(key, state)
+                    if record is None:
+                        record = BrowserSavedSessionRecord(
+                            user_id=task.user_id,
+                            site="aster-cinema",
+                            encrypted_state=encrypted,
+                            expires_at=utc_now() + timedelta(days=7),
+                        )
+                        session.add(record)
+                    else:
+                        record.encrypted_state = encrypted
+                        record.expires_at = utc_now() + timedelta(days=7)
+                    session.commit()
+                    append_event(
+                        session,
+                        task,
+                        "browser.saved_session_updated",
+                        {"site": "aster-cinema", "retention_days": 7},
+                    )
+                except Exception as exc:
+                    session.rollback()
+                    logger.warning("browser sign-in save failed: %s", type(exc).__name__)
+                    append_event(
+                        session,
+                        task,
+                        "browser.saved_session_unavailable",
+                        {"reason": "save_failed"},
+                    )
+            else:
+                session.refresh(task)
+                task.status = "executing"
+                task.browser_paused = False
+                task.browser_control_mode = "agent"
+                task.browser_intervention_reason = None
+                task.browser_checkpoint = {
+                    **(task.browser_checkpoint or {}),
+                    "current_path": browser._page.url.removeprefix("https://aster-test.invalid"),
+                    "authentication_completed": True,
+                    "synthetic_site_authenticated": browser.fixture_authenticated(),
+                }
+                session.commit()
+                append_event(
+                    session,
+                    task,
+                    "browser.agent_resumed",
+                    {"current_path": task.browser_checkpoint.get("current_path")},
+                )
+
+        return intervention, user_action, resumed
+
+    def update_checkpoint(task, *, path: str | None = None, completed: dict | None = None):
+        checkpoint = dict(task.browser_checkpoint or {})
+        if path is not None:
+            checkpoint["current_path"] = path
+        if completed is not None:
+            steps = list(checkpoint.get("completed_steps", []))
+            steps.append(completed)
+            checkpoint["completed_steps"] = steps[-40:]
+        task.browser_checkpoint = checkpoint
+
     def run_browser(values, context):
         task = session.scalar(
             select(TaskRecord)
@@ -123,6 +247,8 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
             return {"status": "cancelled", "verified": False, "simulated": False}
         task.browser_active = True
         task.browser_paused = False
+        task.browser_control_mode = "agent"
+        task.browser_intervention_reason = None
         task.status = "executing"
         session.commit()
         append_event(session, task, "browser.session_started", {"controlled_test_site": True})
@@ -147,6 +273,8 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                     "controlled_test_site": True,
                 },
             )
+            update_checkpoint(task, path=page.get("path"))
+            session.commit()
 
         def action(action_name: str, target: str, stage: str):
             if browser_control_state() == "cancelled":
@@ -161,6 +289,15 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                     "controlled_test_site": True,
                 },
             )
+            if stage == "completed":
+                update_checkpoint(
+                    task,
+                    completed={
+                        "action": action_name,
+                        "target": _safe_browser_action_label(target),
+                    },
+                )
+                session.commit()
 
         def screenshot(page, image: bytes, stage: str, action_target: str | None, redacted: int):
             if browser_control_state() == "cancelled":
@@ -193,6 +330,7 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 },
             )
 
+        intervention, user_action, resumed = handoff_callbacks(task)
         try:
             result = navigate_controlled_site(
                 request.app.state.agent_model,
@@ -202,12 +340,20 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 on_observation=observed,
                 on_screenshot=screenshot,
                 on_action=action,
+                on_intervention=intervention,
+                on_user_action=user_action,
+                on_handoff_resumed=resumed,
+                handoffs=request.app.state.browser_handoffs,
+                owner_id=actor.user_id,
+                task_id=task.id,
                 timeout_seconds=90,
             )
         finally:
             session.refresh(task)
             task.browser_active = False
             task.browser_paused = False
+            task.browser_control_mode = "closed"
+            task.browser_intervention_reason = None
             session.commit()
             append_event(
                 session,
@@ -249,6 +395,8 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
             return {"status": "cancelled", "simulated": True}
         task.browser_active = True
         task.browser_paused = False
+        task.browser_control_mode = "agent"
+        task.browser_intervention_reason = None
         task.status = "executing"
         session.commit()
         append_event(session, task, "browser.session_started", {"site": "synthetic_movie_booking"})
@@ -272,6 +420,8 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                         "controlled_test_site": True,
                     },
                 )
+                update_checkpoint(task, path=page.get("path"))
+                session.commit()
 
         def action(name, target, stage):
             if state() != "cancelled":
@@ -285,6 +435,15 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                         "controlled_test_site": True,
                     },
                 )
+                if stage == "completed":
+                    update_checkpoint(
+                        task,
+                        completed={
+                            "action": name,
+                            "target": _safe_browser_action_label(target),
+                        },
+                    )
+                    session.commit()
 
         def screenshot(page, image, stage, target, redacted):
             if state() == "cancelled":
@@ -318,6 +477,7 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 },
             )
 
+        intervention, user_action, resumed = handoff_callbacks(task)
         try:
             result = navigate_controlled_site(
                 request.app.state.agent_model,
@@ -327,14 +487,27 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 on_observation=observed,
                 on_action=action,
                 on_screenshot=screenshot,
+                on_intervention=intervention,
+                on_user_action=user_action,
+                on_handoff_resumed=resumed,
+                handoffs=request.app.state.browser_handoffs,
+                owner_id=actor.user_id,
+                task_id=task.id,
+                initial_storage_state=(
+                    getattr(request.app.state, "browser_test_storage_state", None)
+                    if request.app.state.settings.app_env == "test"
+                    else None
+                ),
                 max_actions=28,
-                timeout_seconds=180,
+                timeout_seconds=600,
                 prepare_booking=True,
             )
         finally:
             session.refresh(task)
             task.browser_active = False
             task.browser_paused = False
+            task.browser_control_mode = "closed"
+            task.browser_intervention_reason = None
             session.commit()
             append_event(session, task, "browser.session_closed", {"controlled_test_site": True})
         if state() == "cancelled":
@@ -343,6 +516,17 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
         task.output_tokens += result.get("output_tokens", 0)
         if result.get("status") != "prepared":
             raise ValueError(f"movie_browser_{result.get('status', 'failed')}")
+        if result.get("fixture_authenticated") is not True:
+            raise ValueError("movie_booking_authentication_required")
+        task.browser_checkpoint = {
+            **(task.browser_checkpoint or {}),
+            "synthetic_site_authenticated": True,
+            "completed_steps": [
+                *(task.browser_checkpoint or {}).get("completed_steps", []),
+                {"action": "synthetic_authentication", "completed": True},
+            ][-40:],
+        }
+        session.commit()
         reservation = reserve_booking(
             session,
             user_id=actor.user_id,
@@ -412,6 +596,8 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
             or reservation.expires_at.replace(tzinfo=UTC) <= utc_now()
         ):
             raise ValueError("movie_booking_reservation_expired")
+        if not (task.browser_checkpoint or {}).get("synthetic_site_authenticated"):
+            raise ValueError("movie_booking_authentication_required")
         if not approved_details_match(session, context.user_id, context.task_id, reservation):
             raise ValueError("movie_booking_approval_mismatch")
         reservation.status = "executing"
@@ -496,7 +682,9 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 page = browser.open("/movies/checkout")
                 display = approval_view(reservation)
                 browser._page.evaluate(
-                    "details => window.asterLoadApprovedBooking(details)", display
+                    "([details, authenticated]) => "
+                    "window.asterLoadApprovedBooking(details, authenticated)",
+                    [display, True],
                 )
                 execution_stage = "approval_confirmation_click"
                 before = browser.observe()
@@ -870,14 +1058,182 @@ def control_browser_task(
         raise HTTPException(403, detail={"code": "agent_permission_required"})
     if not task.browser_active or task.status in {"completed", "failed", "cancelled"}:
         raise HTTPException(409, detail={"code": "browser_task_not_active"})
-    if body.action == "pause" and not task.browser_paused:
+    if body.action == "take_control":
+        if task.browser_control_mode != "takeover_required":
+            raise HTTPException(409, detail={"code": "browser_takeover_not_required"})
+        try:
+            request.app.state.browser_handoffs.take_control(actor.user_id, task_id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, detail={"code": str(exc)}) from exc
+        task.browser_control_mode = "human"
+        append_event(
+            session,
+            task,
+            "browser.user_control_started",
+            {"private_mode": True, "reason": task.browser_intervention_reason},
+        )
+    elif body.action == "pause" and not task.browser_paused:
         task.browser_paused = True
         session.commit()
         append_event(session, task, "browser.paused", {"status": "paused"})
+    elif body.action == "resume" and task.browser_control_mode == "human":
+        if body.save_session and not request.app.state.settings.oauth_token_encryption_key:
+            raise HTTPException(503, detail={"code": "browser_session_encryption_unavailable"})
+        try:
+            request.app.state.browser_handoffs.resume(
+                actor.user_id, task_id, save_session=body.save_session
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, detail={"code": str(exc)}) from exc
+        task.browser_control_mode = "resume_requested"
+        task.browser_paused = False
+        task.status = "executing"
+        session.commit()
+        append_event(
+            session,
+            task,
+            "browser.resume_requested",
+            {"save_session": body.save_session},
+        )
     elif body.action == "resume" and task.browser_paused:
         task.browser_paused = False
         session.commit()
         append_event(session, task, "browser.resumed", {"status": "running"})
+    return task_snapshot(session, task, request.app.state.settings)
+
+
+@v1.post("/tasks/{task_id}/browser-input", response_model=TaskSnapshot)
+def browser_user_input(
+    task_id: str,
+    body: BrowserInputRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    task = _get_task(session, task_id, actor.user_id)
+    if "agent:use" not in actor.permissions:
+        raise HTTPException(403, detail={"code": "agent_permission_required"})
+    if not task.browser_active or task.browser_control_mode != "human":
+        raise HTTPException(409, detail={"code": "browser_user_control_required"})
+    command = body.model_dump(exclude_none=True)
+    try:
+        request.app.state.browser_handoffs.submit_input(actor.user_id, task_id, command)
+    except (KeyError, ValueError) as exc:
+        command.clear()
+        body.text = None
+        raise HTTPException(409, detail={"code": str(exc)}) from exc
+    command.clear()
+    body.text = None
+    # Deliberately do not persist or log this request body; text may contain credentials.
+    return task_snapshot(session, task, request.app.state.settings)
+
+
+@v1.get("/tasks/{task_id}/browser-private-frame")
+def get_browser_private_frame(
+    task_id: str,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    _get_task(session, task_id, actor.user_id)
+    try:
+        image = request.app.state.browser_handoffs.private_frame(actor.user_id, task_id)
+    except KeyError:
+        image = None
+    if image is None:
+        raise HTTPException(404, detail={"code": "browser_private_view_unavailable"})
+    return Response(
+        content=image,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
+@v1.get("/browser-sessions")
+def list_browser_sessions(
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    rows = session.scalars(
+        select(BrowserSavedSessionRecord)
+        .where(
+            BrowserSavedSessionRecord.user_id == actor.user_id,
+            BrowserSavedSessionRecord.expires_at > utc_now(),
+        )
+        .order_by(BrowserSavedSessionRecord.created_at.desc())
+    ).all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "site": row.site,
+                "created_at": row.created_at,
+                "expires_at": row.expires_at,
+            }
+            for row in rows
+        ]
+    }
+
+
+@v1.delete("/browser-sessions/{saved_session_id}")
+def delete_browser_session(
+    saved_session_id: str,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    row = session.scalar(
+        select(BrowserSavedSessionRecord).where(
+            BrowserSavedSessionRecord.id == saved_session_id,
+            BrowserSavedSessionRecord.user_id == actor.user_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(404, detail={"code": "browser_saved_session_not_found"})
+    session.delete(row)
+    session.commit()
+    return {"deleted": True}
+
+
+@v1.post("/tasks/{task_id}/browser-saved-session", response_model=TaskSnapshot)
+def use_browser_saved_session(
+    task_id: str,
+    body: BrowserSavedSessionUseRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    task = _get_task(session, task_id, actor.user_id)
+    if not task.browser_active or task.browser_control_mode != "human":
+        raise HTTPException(409, detail={"code": "browser_user_control_required"})
+    saved = session.scalar(
+        select(BrowserSavedSessionRecord).where(
+            BrowserSavedSessionRecord.id == body.session_id,
+            BrowserSavedSessionRecord.user_id == actor.user_id,
+            BrowserSavedSessionRecord.expires_at > utc_now(),
+            BrowserSavedSessionRecord.site == "aster-cinema",
+        )
+    )
+    if saved is None:
+        raise HTTPException(404, detail={"code": "browser_saved_session_not_found"})
+    key = request.app.state.settings.oauth_token_encryption_key
+    if not key:
+        raise HTTPException(503, detail={"code": "browser_session_encryption_unavailable"})
+    try:
+        storage_state = decrypt_tokens(key, saved.encrypted_state)
+        request.app.state.browser_handoffs.use_saved_session(actor.user_id, task_id, storage_state)
+    except (CalendarProviderError, ValueError, KeyError) as exc:
+        raise HTTPException(409, detail={"code": "browser_saved_session_unavailable"}) from exc
+    append_event(
+        session,
+        task,
+        "browser.saved_session_selected",
+        {"site": saved.site, "explicit_user_choice": True},
+    )
     return task_snapshot(session, task, request.app.state.settings)
 
 
@@ -914,12 +1270,23 @@ def cancel_task(
     task = _get_task(session, task_id, actor.user_id)
     if task.status in {"completed", "failed", "cancelled", "rejected"}:
         return task_snapshot(session, task, request.app.state.settings)
+    if task.browser_active:
+        task.cancellation_requested = True
+        task.status = "cancelled"
+        task.browser_paused = False
+        task.browser_control_mode = "closed"
+        task.browser_intervention_reason = None
+        try:
+            request.app.state.browser_handoffs.request_stop(actor.user_id, task_id)
+        except KeyError:
+            pass
+        session.commit()
+        append_event(session, task, "browser.stop_requested", {"message": "Stop requested"})
+        append_event(session, task, "task.cancelled", {"status": "cancelled"})
+        return task_snapshot(session, task, request.app.state.settings)
     if task.status in {"executing", "verifying"}:
         task.cancellation_requested = True
         session.commit()
-        if task.browser_active:
-            append_event(session, task, "browser.stop_requested", {"message": "Stop requested"})
-            return task_snapshot(session, task, request.app.state.settings)
         raise HTTPException(409, detail={"code": "cancellation_too_late"})
     approvals = session.scalars(
         select(ApprovalRecord).where(

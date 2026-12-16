@@ -28,6 +28,8 @@ class AgentWorkspaceState {
     this.approvals = const [],
     this.events = const [],
     this.browserImages = const {},
+    this.browserPrivateFrame,
+    this.browserSavedSessions = const [],
     this.submitting = false,
     this.refreshing = false,
     this.duplicateApprovalId,
@@ -43,6 +45,8 @@ class AgentWorkspaceState {
   final List<ApprovalInboxItem> approvals;
   final List<TaskEventEnvelope> events;
   final Map<String, Uint8List> browserImages;
+  final Uint8List? browserPrivateFrame;
+  final List<BrowserSavedSession> browserSavedSessions;
   final bool submitting;
   final bool refreshing;
   final String? duplicateApprovalId;
@@ -60,6 +64,9 @@ class AgentWorkspaceState {
     List<ApprovalInboxItem>? approvals,
     List<TaskEventEnvelope>? events,
     Map<String, Uint8List>? browserImages,
+    Uint8List? browserPrivateFrame,
+    bool clearBrowserPrivateFrame = false,
+    List<BrowserSavedSession>? browserSavedSessions,
     bool? submitting,
     bool? refreshing,
     String? duplicateApprovalId,
@@ -75,6 +82,10 @@ class AgentWorkspaceState {
     approvals: approvals ?? this.approvals,
     events: events ?? this.events,
     browserImages: browserImages ?? this.browserImages,
+    browserPrivateFrame: clearBrowserPrivateFrame
+        ? null
+        : browserPrivateFrame ?? this.browserPrivateFrame,
+    browserSavedSessions: browserSavedSessions ?? this.browserSavedSessions,
     submitting: submitting ?? this.submitting,
     refreshing: refreshing ?? this.refreshing,
     duplicateApprovalId: clearDuplicate
@@ -207,6 +218,21 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
           }
         }),
       );
+      Uint8List? privateFrame;
+      if (selected?.browserActive == true &&
+          selected?.browserControlMode == 'human') {
+        try {
+          privateFrame = await _api.getBrowserPrivateFrame(selected!.id);
+        } catch (_) {
+          // Private views exist only during the in-memory authenticated handoff.
+        }
+      }
+      List<BrowserSavedSession> savedSessions = const [];
+      try {
+        savedSessions = await _api.getBrowserSavedSessions();
+      } catch (_) {
+        // A saved sign-in is optional; it never blocks ordinary browser tasks.
+      }
       return AgentWorkspaceState(
         backendOnline: online,
         authReady: true,
@@ -216,6 +242,8 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
         approvals: approvals,
         events: events,
         browserImages: images,
+        browserPrivateFrame: privateFrame,
+        browserSavedSessions: savedSessions,
       );
     } on DioException catch (error) {
       final statusCode = error.response?.statusCode;
@@ -418,7 +446,11 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
     }
   }
 
-  Future<void> controlBrowser(String taskId, {required bool pause}) async {
+  Future<void> controlBrowser(
+    String taskId, {
+    required bool pause,
+    bool saveSession = false,
+  }) async {
     final previous = state.asData?.value;
     if (previous == null) return;
     state = AsyncData(previous.copyWith(refreshing: true, clearMessage: true));
@@ -426,12 +458,79 @@ class AgentWorkspaceController extends AsyncNotifier<AgentWorkspaceState> {
       final task = await _api.controlBrowserTask(
         taskId,
         action: pause ? 'pause' : 'resume',
+        saveSession: saveSession,
       );
       state = AsyncData(await _load(current: task));
     } on DioException catch (error) {
       state = AsyncData(
         previous.copyWith(
           refreshing: false,
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
+  Future<void> takeBrowserControl(String taskId) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    try {
+      final task = await _api.controlBrowserTask(
+        taskId,
+        action: 'take_control',
+      );
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
+  Future<void> sendBrowserInput(
+    String taskId,
+    Map<String, Object?> input,
+  ) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    try {
+      final task = await _api.sendBrowserInput(taskId, input);
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
+  Future<void> useBrowserSavedSession(String taskId, String sessionId) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    try {
+      final task = await _api.useBrowserSavedSession(taskId, sessionId);
+      state = AsyncData(await _load(current: task));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
+          message: _apiMessage(error, error.response?.statusCode),
+        ),
+      );
+    }
+  }
+
+  Future<void> deleteBrowserSavedSession(String sessionId) async {
+    final previous = state.asData?.value;
+    if (previous == null) return;
+    try {
+      await _api.deleteBrowserSavedSession(sessionId);
+      state = AsyncData(await _load(current: previous.currentTask));
+    } on DioException catch (error) {
+      state = AsyncData(
+        previous.copyWith(
           message: _apiMessage(error, error.response?.statusCode),
         ),
       );
@@ -524,6 +623,20 @@ String _apiMessage(DioException error, int? statusCode) {
     'tool_permission_required' =>
       'This account does not have the required permission.',
     'browser_task_not_active' => 'This browser task is no longer active.',
+    'browser_takeover_not_required' =>
+      'Aster is not waiting for a takeover right now.',
+    'browser_user_control_required' =>
+      'Take control of the browser before interacting with it.',
+    'browser_session_expired' =>
+      'This browser session expired. Aster did not repeat the task.',
+    'browser_session_encryption_unavailable' =>
+      'Encrypted sign-in storage is not available on this backend.',
+    'browser_saved_session_not_found' =>
+      'That saved sign-in expired or was removed.',
+    'browser_saved_session_unavailable' =>
+      'That saved sign-in could not be opened. Sign in manually.',
+    'browser_input_queue_full' =>
+      'The browser is catching up. Wait briefly and try again.',
     'browser_screenshot_expired' =>
       'This browser preview is no longer available.',
     'integration_failed' => 'The integration failed. Check its connection and activity before retrying.',

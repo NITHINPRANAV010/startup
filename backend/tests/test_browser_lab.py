@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -5,6 +6,7 @@ import pytest
 
 from aster_backend.agent import ModelTurn, ProposedToolCall
 from aster_backend.browser_lab import ControlledBrowser, navigate_controlled_site
+from aster_backend.browser_workspace import BrowserTakeoverStore
 
 FIXTURE = Path(__file__).parent / "browser_fixture"
 
@@ -40,6 +42,90 @@ def test_browser_contexts_are_isolated():
         )
         assert second.cookies() == []
         second.close()
+
+
+def test_login_page_observation_never_returns_private_dom_or_field_values():
+    with ControlledBrowser(FIXTURE) as browser:
+        browser.open("/movies")
+        browser._page.locator('button[data-option-id="paper"]').click()
+        browser._page.get_by_role("button", name="17:45", exact=False).first.click()
+        selected = 0
+        for button in browser._page.locator("button[data-seat-id]").all():
+            if button.is_enabled():
+                button.click()
+                selected += 1
+                if selected == 2:
+                    break
+        browser._page.get_by_role("button", name="Review booking").click()
+
+        assert browser.detect_intervention() == "login_required"
+        observed = browser.observe()
+        assert observed["intervention_required"] is True
+        assert observed["intervention_reason"] == "login_required"
+        assert observed["text"] == ""
+        assert observed["targets"] == []
+        assert observed["accessibility_tree"] == ""
+
+        _, redacted = browser.screenshot()
+        assert redacted >= 2
+
+
+@pytest.mark.parametrize(
+    ("markup", "reason"),
+    [
+        ('<input autocomplete="one-time-code">', "mfa_required"),
+        ('<div class="g-recaptcha"></div>', "captcha_required"),
+        ("<main>Choose an account</main>", "account_selection_required"),
+        ("<main>Access denied</main>", "site_restriction"),
+    ],
+)
+def test_other_human_intervention_pages_are_private(markup, reason):
+    with ControlledBrowser(FIXTURE) as browser:
+        browser.open("/")
+        browser._page.set_content(markup)
+        observed = browser.observe()
+        assert observed["intervention_required"] is True
+        assert observed["intervention_reason"] == reason
+        assert observed["text"] == ""
+        assert observed["targets"] == []
+
+
+def test_takeover_store_enforces_owner_and_user_control_mode():
+    store = BrowserTakeoverStore()
+    store.register("owner", "task-1")
+    store.require_intervention("owner", "task-1", "login_required")
+    with pytest.raises(ValueError, match="browser_user_control_required"):
+        store.submit_input("owner", "task-1", {"action": "text", "text": "private"})
+    with pytest.raises(KeyError, match="browser_session_not_found"):
+        store.state("other-user", "task-1")
+    assert store.take_control("owner", "task-1") == "login_required"
+    store.submit_input("owner", "task-1", {"action": "text", "text": "private"})
+    assert store.next_command("owner", "task-1") == {
+        "action": "text",
+        "text": "private",
+    }
+    store.resume("owner", "task-1", save_session=False)
+    assert store.next_command("owner", "task-1")["action"] == "resume"
+    store.complete_resume("owner", "task-1")
+    assert store.state("owner", "task-1")["mode"] == "agent"
+    store.unregister("owner", "task-1")
+
+
+def test_takeover_expiry_clears_private_frame_and_queued_input():
+    store = BrowserTakeoverStore(ttl_seconds=0.02)
+    item = store.register("owner", "expiring-task")
+    store.require_intervention("owner", "expiring-task", "login_required")
+    store.take_control("owner", "expiring-task")
+    store.set_private_frame("owner", "expiring-task", b"private-frame")
+    store.submit_input("owner", "expiring-task", {"action": "text", "text": "one-time-code"})
+
+    time.sleep(0.04)
+    with pytest.raises(KeyError, match="browser_session_expired"):
+        store.state("owner", "expiring-task")
+
+    assert item.private_frame is None
+    assert item.commands.empty()
+    assert item.mode == "expired"
 
 
 def test_navigation_observes_pages_and_reports_proposed_answer():

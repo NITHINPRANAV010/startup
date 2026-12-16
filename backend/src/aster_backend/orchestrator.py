@@ -4,10 +4,11 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -98,12 +99,23 @@ def _as_utc(value: datetime) -> datetime:
 def append_event(
     session: Session, task: TaskRecord, event_type: str, data: dict[str, Any]
 ) -> TaskEventRecord:
-    task.sequence += 1
-    task.updated_at = utc_now()
+    # Browser handoff events can be written concurrently by the Playwright
+    # worker and an authenticated control request. Allocate the sequence in
+    # the database so independent sessions cannot emit the same event number.
+    sequence = session.execute(
+        update(TaskRecord)
+        .where(TaskRecord.id == task.id)
+        .values(sequence=TaskRecord.sequence + 1, updated_at=utc_now())
+        .returning(TaskRecord.sequence),
+        execution_options={"synchronize_session": False},
+    ).scalar_one_or_none()
+    if sequence is None:
+        raise ValueError("task_not_found_for_event")
+    session.expire(task, ["sequence", "updated_at"])
     event = TaskEventRecord(
         task_id=task.id,
         user_id=task.user_id,
-        sequence=task.sequence,
+        sequence=sequence,
         event_type=event_type,
         data=data,
     )
@@ -171,6 +183,8 @@ def task_snapshot(
         simulated=task.simulated,
         browser_active=task.browser_active,
         browser_paused=task.browser_paused,
+        browser_control_mode=task.browser_control_mode,
+        browser_intervention_reason=task.browser_intervention_reason,
         cancellation_requested=task.cancellation_requested,
         input_tokens=task.input_tokens,
         output_tokens=task.output_tokens,
@@ -663,6 +677,116 @@ def decide_approval(
         scrub_email_approval(approval)
         append_event(session, task, "task.rejected", {"status": "rejected"})
         return task_snapshot(session, task, settings)
+
+    if approval.action_name == "movie_booking_confirm":
+        from aster_backend.movie_booking import approval_view
+
+        booking_ref = action_parameters.get("booking_ref")
+        reservation = session.scalar(
+            select(MovieBookingReservationRecord)
+            .where(
+                MovieBookingReservationRecord.user_id == actor.user_id,
+                MovieBookingReservationRecord.task_id == task.id,
+                MovieBookingReservationRecord.booking_ref == booking_ref,
+            )
+            .with_for_update()
+        )
+        if reservation is None or reservation.status != "prepared":
+            raise HTTPException(409, detail={"code": "movie_booking_reservation_changed"})
+        current_parameters = approval_view(reservation)
+        old_parameters = approval.parameters
+        changed_fields = [
+            key
+            for key in (
+                "movie_name",
+                "theatre_name",
+                "show_date_label",
+                "showtime",
+                "seats",
+                "unit_price",
+                "total_price",
+            )
+            if old_parameters.get(key) != current_parameters.get(key)
+        ]
+        if changed_fields:
+            changes = [
+                {
+                    "field": key,
+                    "approved": old_parameters.get(key),
+                    "current": current_parameters.get(key),
+                }
+                for key in changed_fields
+            ]
+            approval.status = "superseded"
+            approval.decision = decision
+            approval.decision_idempotency_key = decision_key
+            approval.decided_at = utc_now()
+            expires_at = utc_now() + timedelta(minutes=settings.approval_ttl_minutes)
+            replacement = ApprovalRecord(
+                task_id=task.id,
+                user_id=actor.user_id,
+                action_name=approval.action_name,
+                parameters=current_parameters,
+                action_hash=action_hash(
+                    actor.user_id,
+                    approval.action_name,
+                    current_parameters,
+                    expires_at,
+                ),
+                idempotency_key=f"changed-{uuid4()}",
+                status="pending",
+                expires_at=expires_at,
+            )
+            session.add(replacement)
+            task.status = "waiting_for_approval"
+            task.error_code = None
+            labels = {
+                "unit_price": "price per ticket",
+                "total_price": "total price",
+                "show_date_label": "date",
+                "showtime": "showtime",
+                "movie_name": "movie",
+                "theatre_name": "theatre",
+                "seats": "seats",
+            }
+            change_text = "; ".join(
+                f"{labels[item['field']]}: "
+                f"{('₹' if item['field'] in {'unit_price', 'total_price'} else '')}"
+                f"{item['approved']} → "
+                f"{('₹' if item['field'] in {'unit_price', 'total_price'} else '')}"
+                f"{item['current']}"
+                for item in changes
+            )
+            task.result = {
+                "message": (
+                    "Booking details changed after your approval ("
+                    f"{change_text}). Review the updated approval before checkout."
+                ),
+                "verified": False,
+                "simulated": True,
+                "approval_changes": changes,
+            }
+            session.commit()
+            append_event(
+                session,
+                task,
+                "approval.details_changed",
+                {"changes": changes, "replacement_approval_id": replacement.id},
+            )
+            append_event(
+                session,
+                task,
+                "approval.required",
+                {
+                    "approval_id": replacement.id,
+                    "action": replacement.action_name,
+                    "parameters": current_parameters,
+                    "expires_at": _as_utc(expires_at).isoformat(),
+                    "simulated": True,
+                    "reason": "details_changed_after_approval",
+                },
+            )
+            return task_snapshot(session, task, settings)
 
     spec = registry.get(approval.action_name)
     required_event = session.scalar(

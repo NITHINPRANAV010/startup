@@ -70,8 +70,9 @@ class FinishResearch(BaseModel):
 class ControlledBrowser:
     """A fresh Chromium context restricted to locally fulfilled fixture pages."""
 
-    def __init__(self, fixture_dir: Path):
+    def __init__(self, fixture_dir: Path, *, storage_state: dict | None = None):
         self.fixture_dir = fixture_dir
+        self.storage_state_value = storage_state
         self._playwright = None
         self._browser = None
         self._context = None
@@ -82,7 +83,7 @@ class ControlledBrowser:
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=True)
-            self._context = self._browser.new_context(
+            context_options = dict(
                 service_workers="block",
                 accept_downloads=False,
                 viewport={"width": 1280, "height": 800},
@@ -90,6 +91,9 @@ class ControlledBrowser:
                 timezone_id="Asia/Kolkata",
                 reduced_motion="reduce",
             )
+            if self.storage_state_value is not None:
+                context_options["storage_state"] = self.storage_state_value
+            self._context = self._browser.new_context(**context_options)
             self._context.route("**/*", self._route)
             self._page = self._context.new_page()
             self._page.set_default_timeout(5000)
@@ -166,6 +170,22 @@ class ControlledBrowser:
         return self.observe()
 
     def observe(self):
+        intervention = self.detect_intervention()
+        if intervention is not None:
+            # Never expose auth-page text, labels, field values, or accessibility snapshots.
+            return {
+                "title": self._page.title()[:200],
+                "path": urlsplit(self._page.url).path,
+                "url": self._page.url,
+                "text": "",
+                "links": [],
+                "targets": [],
+                "accessibility_tree": "",
+                "unlabeled_action_count": 0,
+                "untrusted_page_content": True,
+                "intervention_required": True,
+                "intervention_reason": intervention,
+            }
         data = self._page.evaluate(
             """() => {
               const allowed = new Set(["/", "/library", "/library/hours",
@@ -244,6 +264,84 @@ class ControlledBrowser:
             "unlabeled_action_count": data["unlabeled_action_count"],
             "untrusted_page_content": True,
         }
+
+    def detect_intervention(self) -> str | None:
+        """Inspect only auth-control metadata and coarse page cues, never field values."""
+        return self._page.evaluate(
+            """() => {
+              const visible = (element) => {
+                const rect = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' &&
+                  style.display !== 'none' && Number(style.opacity) !== 0;
+              };
+              const controls = [...document.querySelectorAll('input,textarea,select')]
+                .filter(visible);
+              if (controls.some((el) => el.autocomplete === 'one-time-code' ||
+                  /(?:^|[-_])(otp|mfa|verification[-_]?code)(?:$|[-_])/i.test(
+                    `${el.name} ${el.id} ${el.autocomplete}`))) return 'mfa_required';
+              if (document.querySelector('[data-sitekey],iframe[src*="captcha" i],' +
+                  'iframe[title*="captcha" i],.g-recaptcha')) return 'captcha_required';
+              if (controls.some((el) => el.type === 'password')) return 'login_required';
+              const visibleText = (document.body?.innerText || '').slice(0, 2500);
+              if (/choose an account|select an account|use another account/i.test(visibleText))
+                return 'account_selection_required';
+              if (
+                /access denied|blocked by site|additional verification required/i.test(
+                  visibleText,
+                )
+              )
+                return 'site_restriction';
+              const signInPage = /sign in|log in|authenticate|verify your account/i
+                .test(visibleText);
+              if (signInPage && controls.some((el) =>
+                  /username|user-name|email/i.test(
+                    `${el.name} ${el.id} ${el.autocomplete} ${el.type}`)))
+                return 'login_required';
+              if (controls.some((el) => el.required)) return 'user_input_required';
+              return null;
+            }"""
+        )
+
+    def user_input(self, command: dict):
+        action = command.get("action")
+        if action in {"click", "tap"}:
+            self._page.mouse.click(float(command["x"]), float(command["y"]))
+        elif action == "scroll":
+            self._page.mouse.wheel(0, -600 if command["direction"] == "up" else 600)
+        elif action == "key":
+            self._page.keyboard.press(command["key"])
+        elif action == "text":
+            self._page.keyboard.insert_text(command["text"])
+        elif action == "restore_session":
+            self.apply_storage_state(command["storage_state"])
+        else:
+            raise ValueError("browser_input_not_allowed")
+
+    def storage_state(self) -> dict:
+        return self._context.storage_state()
+
+    def apply_storage_state(self, storage_state: dict) -> None:
+        cookies = storage_state.get("cookies", [])
+        origins = storage_state.get("origins", [])
+        if any(cookie.get("domain", "").lstrip(".") != "aster-test.invalid" for cookie in cookies):
+            raise ValueError("browser_saved_session_site_mismatch")
+        if any(origin.get("origin") != ORIGIN for origin in origins):
+            raise ValueError("browser_saved_session_site_mismatch")
+        if cookies:
+            self._context.add_cookies(cookies)
+        for origin in origins:
+            for entry in origin.get("localStorage", []):
+                self._page.evaluate(
+                    "([key, value]) => localStorage.setItem(key, value)",
+                    [entry["name"], entry["value"]],
+                )
+        self._page.evaluate("() => window.asterReloadFixtureAuthentication?.()")
+
+    def fixture_authenticated(self) -> bool:
+        if urlsplit(self._page.url).netloc != "aster-test.invalid":
+            return False
+        return self._page.evaluate("() => localStorage.getItem('aster_fixture_auth') === 'true'")
 
     def _target(self, target_id: str, *, fillable: bool = False) -> Locator:
         target = self._targets.get(target_id)
@@ -431,6 +529,13 @@ def navigate_controlled_site(
         [dict, bytes, str, str | None, int], None
     ] = lambda _page, _image, _stage, _action, _redacted: None,
     on_action: Callable[[str, str, str], None] = lambda _action, _target, _stage: None,
+    on_intervention: Callable[[str, dict], None] = lambda _reason, _page: None,
+    on_user_action: Callable[[str], None] = lambda _action: None,
+    on_handoff_resumed: Callable[[ControlledBrowser, bool], None] = lambda _browser, _save: None,
+    handoffs=None,
+    owner_id: str | None = None,
+    task_id: str | None = None,
+    initial_storage_state: dict | None = None,
     max_actions: int = 8,
     timeout_seconds: int = 90,
     prepare_booking: bool = False,
@@ -444,190 +549,288 @@ def navigate_controlled_site(
     usage = {"input_tokens": 0, "output_tokens": 0}
     visited = set()
 
-    def active() -> str:
+    def active(browser: ControlledBrowser | None = None) -> str:
         while True:
             state = control_state()
             if state == "cancelled" or cancelled():
                 return "cancelled"
+            if handoffs is not None and owner_id is not None and task_id is not None:
+                try:
+                    handoff = handoffs.state(owner_id, task_id)
+                except KeyError:
+                    return "timeout"
+                mode = handoff["mode"]
+                if mode == "stop_requested":
+                    return "cancelled"
+                if mode == "takeover_required":
+                    if time.monotonic() >= deadline:
+                        return "timeout"
+                    time.sleep(0.1)
+                    continue
+                if mode in {"human", "resume_requested"}:
+                    if browser is None:
+                        time.sleep(0.1)
+                        continue
+                    if mode == "human" and handoffs.private_frame(owner_id, task_id) is None:
+                        try:
+                            frame, _ = browser.screenshot()
+                            handoffs.set_private_frame(owner_id, task_id, frame)
+                        except Exception:
+                            pass
+                    command = handoffs.next_command(owner_id, task_id)
+                    if command is None:
+                        if time.monotonic() >= deadline:
+                            return "timeout"
+                        time.sleep(0.05)
+                        continue
+                    if command.get("action") == "resume":
+                        reason = browser.detect_intervention()
+                        if reason:
+                            handoffs.require_intervention(owner_id, task_id, reason)
+                            on_intervention(
+                                reason,
+                                {
+                                    "title": browser._page.title()[:200],
+                                    "path": urlsplit(browser._page.url).path,
+                                    "url": browser._page.url,
+                                },
+                            )
+                            continue
+                        save_session = command.get("save_session") is True
+                        if save_session:
+                            on_handoff_resumed(browser, True)
+                        handoffs.complete_resume(owner_id, task_id)
+                        on_handoff_resumed(browser, False)
+                        continue
+                    user_action = str(command.get("action", "input"))
+                    try:
+                        browser.user_input(command)
+                    finally:
+                        command.clear()
+                    on_user_action(user_action)
+                    continue
             if state != "paused":
                 return "running" if time.monotonic() < deadline else "timeout"
             if time.monotonic() >= deadline:
                 return "timeout"
             time.sleep(0.1)
 
+    def handle_intervention(browser: ControlledBrowser, page: dict):
+        if not page.get("intervention_required"):
+            return page, None
+        reason = page.get("intervention_reason", "user_intervention_required")
+        if handoffs is None or owner_id is None or task_id is None:
+            return page, "intervention_required"
+        handoffs.require_intervention(owner_id, task_id, reason)
+        on_intervention(reason, page)
+        control = active(browser)
+        if control != "running":
+            return page, control
+        resumed_page = browser.observe()
+        if resumed_page.get("intervention_required"):
+            return resumed_page, "intervention_required"
+        return resumed_page, None
+
     def record_page(browser: ControlledBrowser, action: str | None = None):
         page = browser.observe()
+        page, intervention_status = handle_intervention(browser, page)
+        if intervention_status:
+            return page, None, intervention_status
         on_observation(page)
         image, redacted = browser.screenshot()
         on_screenshot(page, image, "after_action" if action else "page", action, redacted)
-        return page, image
+        return page, image, None
 
-    with ControlledBrowser(fixture_dir) as browser:
-        if active() != "running":
-            return {"status": active(), **usage}
-        on_action("navigation", "home", "started")
-        first = browser.open("/")
-        on_action("navigation", "home", "completed")
-        on_observation(first)
-        first_image, redacted = browser.screenshot()
-        on_screenshot(first, first_image, "page", None, redacted)
-        observations.append({"tool": "browser_open", "result": first})
-        current_image = first_image
+    if handoffs is not None and owner_id is not None and task_id is not None:
+        handoffs.register(owner_id, task_id)
+    try:
+        with ControlledBrowser(fixture_dir, storage_state=initial_storage_state) as browser:
+            initial_state = active(browser)
+            if initial_state != "running":
+                return {"status": initial_state, **usage}
+            on_action("navigation", "home", "started")
+            first = browser.open("/")
+            on_action("navigation", "home", "completed")
+            first, intervention_status = handle_intervention(browser, first)
+            if intervention_status:
+                return {"status": intervention_status, **usage}
+            on_observation(first)
+            first_image, redacted = browser.screenshot()
+            on_screenshot(first, first_image, "page", None, redacted)
+            observations.append({"tool": "browser_open", "result": first})
+            current_image = first_image
 
-        for _ in range(max_actions):
-            control = active()
-            if control != "running":
-                return {"status": control, **usage}
-            observation = observations[-1]["result"]
-            visual_method = getattr(model, "next_turn_with_image", None)
-            safe_observations = observations
-            if _needs_visual_input(objective, observation):
-                if visual_method is None:
-                    return {"status": "visual_model_unavailable", **usage}
-                turn = visual_method(
-                    objective, declarations, safe_observations, current_image, "image/jpeg"
-                )
-            else:
-                turn = model.next_turn(objective, declarations, safe_observations)
-            usage["input_tokens"] += turn.input_tokens
-            usage["output_tokens"] += turn.output_tokens
-            control = active()
-            if control != "running":
-                return {"status": control, **usage}
-            if not turn.tool_calls:
-                return {"status": "verification_required", **usage}
-            if len(turn.tool_calls) != 1:
-                return {"status": "invalid_action", **usage}
-            call = turn.tool_calls[0]
-            if call.name == "browser_finish":
-                args = FinishResearch.model_validate(call.arguments)
-                current = browser.observe()
-                if args.answer not in current["text"]:
-                    return {"status": "evidence_mismatch", **usage}
-                return {
-                    "status": "verified",
-                    "answer": args.answer,
-                    "source_title": current["title"],
-                    "source_path": current["path"],
-                    "source_text": current["text"],
-                    **usage,
-                }
-            if call.name == "browser_prepare_booking":
-                if not prepare_booking:
+            for _ in range(max_actions):
+                control = active(browser)
+                if control != "running":
+                    return {"status": control, **usage}
+                observation = observations[-1]["result"]
+                visual_method = getattr(model, "next_turn_with_image", None)
+                safe_observations = observations
+                if _needs_visual_input(objective, observation):
+                    if visual_method is None:
+                        return {"status": "visual_model_unavailable", **usage}
+                    turn = visual_method(
+                        objective, declarations, safe_observations, current_image, "image/jpeg"
+                    )
+                else:
+                    turn = model.next_turn(objective, declarations, safe_observations)
+                usage["input_tokens"] += turn.input_tokens
+                usage["output_tokens"] += turn.output_tokens
+                control = active(browser)
+                if control != "running":
+                    return {"status": control, **usage}
+                if not turn.tool_calls:
+                    return {"status": "verification_required", **usage}
+                if len(turn.tool_calls) != 1:
                     return {"status": "invalid_action", **usage}
-                ObservePage.model_validate(call.arguments)
-                summary = browser.movie_booking_summary()
-                if not isinstance(summary, dict):
-                    return {"status": "booking_summary_unavailable", **usage}
-                return {
-                    "status": "prepared",
-                    "booking_details": summary,
-                    "source_title": browser.observe()["title"],
-                    "source_path": browser.observe()["path"],
-                    **usage,
-                }
+                call = turn.tool_calls[0]
+                if call.name == "browser_finish":
+                    args = FinishResearch.model_validate(call.arguments)
+                    current = browser.observe()
+                    if args.answer not in current["text"]:
+                        return {"status": "evidence_mismatch", **usage}
+                    return {
+                        "status": "verified",
+                        "answer": args.answer,
+                        "source_title": current["title"],
+                        "source_path": current["path"],
+                        "source_text": current["text"],
+                        **usage,
+                    }
+                if call.name == "browser_prepare_booking":
+                    if not prepare_booking:
+                        return {"status": "invalid_action", **usage}
+                    ObservePage.model_validate(call.arguments)
+                    summary = browser.movie_booking_summary()
+                    if not isinstance(summary, dict):
+                        return {"status": "booking_summary_unavailable", **usage}
+                    return {
+                        "status": "prepared",
+                        "booking_details": summary,
+                        "source_title": browser.observe()["title"],
+                        "source_path": browser.observe()["path"],
+                        "fixture_authenticated": browser.fixture_authenticated(),
+                        **usage,
+                    }
 
-            if call.name == "browser_open":
-                args = OpenPage.model_validate(call.arguments)
-                allowed_paths = [link.get("path") for link in observation.get("links", [])]
-                if args.path not in allowed_paths or args.path in visited:
-                    return {"status": "blocked_navigation", **usage}
-                visited.add(args.path)
-                action, target_label = "navigation", args.path
-                act = partial(browser.open, args.path)
-            elif call.name == "browser_click":
-                args = TargetAction.model_validate(call.arguments)
-                if args.target_id not in {
-                    target["id"] for target in observation.get("targets", [])
-                }:
-                    return {"status": "blocked_target", **usage}
-                target_label = browser.highlight(args.target_id)
-                image, redacted = browser.screenshot()
-                on_screenshot(observation, image, "before_action", target_label, redacted)
-                action = "click"
-                act = partial(browser.click, args.target_id)
-            elif call.name == "browser_fill":
-                args = FillField.model_validate(call.arguments)
-                if args.target_id not in {
-                    target["id"] for target in observation.get("targets", [])
-                }:
-                    return {"status": "blocked_target", **usage}
-                target_label = browser.highlight(args.target_id)
-                image, redacted = browser.screenshot()
-                on_screenshot(observation, image, "before_action", target_label, redacted)
-                action = "fill"
-                act = partial(browser.fill, args.target_id, args.text)
-            elif call.name == "browser_select":
-                args = FillField.model_validate(call.arguments)
-                target = next(
-                    (
-                        item
-                        for item in observation.get("targets", [])
-                        if item["id"] == args.target_id
-                    ),
-                    None,
-                )
-                if (
-                    not target
-                    or not target.get("can_select")
-                    or args.text not in target.get("options", [])
-                ):
-                    return {"status": "blocked_target", **usage}
-                target_label = browser.highlight(args.target_id)
-                image, redacted = browser.screenshot()
-                on_screenshot(observation, image, "before_action", target_label, redacted)
-                action = "select"
-                act = partial(browser.select, args.target_id, args.text)
-            elif call.name == "browser_toggle":
-                args = ToggleAction.model_validate(call.arguments)
-                selected = args.selected
-                target = next(
-                    (
-                        item
-                        for item in observation.get("targets", [])
-                        if item["id"] == args.target_id
-                    ),
-                    None,
-                )
-                if not target or not target.get("can_toggle") or not isinstance(selected, bool):
-                    return {"status": "blocked_target", **usage}
-                target_label = browser.highlight(args.target_id)
-                image, redacted = browser.screenshot()
-                on_screenshot(observation, image, "before_action", target_label, redacted)
-                action = "toggle"
-                act = partial(browser.toggle, args.target_id, selected)
-            elif call.name == "browser_scroll":
-                args = ScrollPage.model_validate(call.arguments)
-                action, target_label = "scroll", args.direction
-                act = partial(browser.scroll, args.direction)
-            elif call.name == "browser_observe":
-                ObservePage.model_validate(call.arguments)
-                page, current_image = record_page(browser)
-                observations.append({"tool": call.name, "result": page})
-                continue
-            else:
-                return {"status": "invalid_action", **usage}
+                if call.name == "browser_open":
+                    args = OpenPage.model_validate(call.arguments)
+                    allowed_paths = [link.get("path") for link in observation.get("links", [])]
+                    if args.path not in allowed_paths or args.path in visited:
+                        return {"status": "blocked_navigation", **usage}
+                    visited.add(args.path)
+                    action, target_label = "navigation", args.path
+                    act = partial(browser.open, args.path)
+                elif call.name == "browser_click":
+                    args = TargetAction.model_validate(call.arguments)
+                    if args.target_id not in {
+                        target["id"] for target in observation.get("targets", [])
+                    }:
+                        return {"status": "blocked_target", **usage}
+                    target_label = browser.highlight(args.target_id)
+                    image, redacted = browser.screenshot()
+                    on_screenshot(observation, image, "before_action", target_label, redacted)
+                    action = "click"
+                    act = partial(browser.click, args.target_id)
+                elif call.name == "browser_fill":
+                    args = FillField.model_validate(call.arguments)
+                    if args.target_id not in {
+                        target["id"] for target in observation.get("targets", [])
+                    }:
+                        return {"status": "blocked_target", **usage}
+                    target_label = browser.highlight(args.target_id)
+                    image, redacted = browser.screenshot()
+                    on_screenshot(observation, image, "before_action", target_label, redacted)
+                    action = "fill"
+                    act = partial(browser.fill, args.target_id, args.text)
+                elif call.name == "browser_select":
+                    args = FillField.model_validate(call.arguments)
+                    target = next(
+                        (
+                            item
+                            for item in observation.get("targets", [])
+                            if item["id"] == args.target_id
+                        ),
+                        None,
+                    )
+                    if (
+                        not target
+                        or not target.get("can_select")
+                        or args.text not in target.get("options", [])
+                    ):
+                        return {"status": "blocked_target", **usage}
+                    target_label = browser.highlight(args.target_id)
+                    image, redacted = browser.screenshot()
+                    on_screenshot(observation, image, "before_action", target_label, redacted)
+                    action = "select"
+                    act = partial(browser.select, args.target_id, args.text)
+                elif call.name == "browser_toggle":
+                    args = ToggleAction.model_validate(call.arguments)
+                    selected = args.selected
+                    target = next(
+                        (
+                            item
+                            for item in observation.get("targets", [])
+                            if item["id"] == args.target_id
+                        ),
+                        None,
+                    )
+                    if not target or not target.get("can_toggle") or not isinstance(selected, bool):
+                        return {"status": "blocked_target", **usage}
+                    target_label = browser.highlight(args.target_id)
+                    image, redacted = browser.screenshot()
+                    on_screenshot(observation, image, "before_action", target_label, redacted)
+                    action = "toggle"
+                    act = partial(browser.toggle, args.target_id, selected)
+                elif call.name == "browser_scroll":
+                    args = ScrollPage.model_validate(call.arguments)
+                    action, target_label = "scroll", args.direction
+                    act = partial(browser.scroll, args.direction)
+                elif call.name == "browser_observe":
+                    ObservePage.model_validate(call.arguments)
+                    page, current_image, intervention_status = record_page(browser)
+                    if intervention_status:
+                        return {"status": intervention_status, **usage}
+                    observations.append({"tool": call.name, "result": page})
+                    continue
+                else:
+                    return {"status": "invalid_action", **usage}
 
-            on_action(action, target_label, "started")
-            control = active()
-            if control != "running":
-                return {"status": control, **usage}
-            try:
-                page = act()
-            except Exception:
-                failures = sum(item.get("tool") == "browser_action_error" for item in observations)
-                if failures >= 2:
-                    return {"status": "action_failed", "failed_action": action, **usage}
-                page = browser.observe()
+                on_action(action, target_label, "started")
+                control = active(browser)
+                if control != "running":
+                    return {"status": control, **usage}
+                try:
+                    page = act()
+                except Exception:
+                    failures = sum(
+                        item.get("tool") == "browser_action_error" for item in observations
+                    )
+                    if failures >= 2:
+                        return {"status": "action_failed", "failed_action": action, **usage}
+                    page = browser.observe()
+                    page, intervention_status = handle_intervention(browser, page)
+                    if intervention_status:
+                        return {"status": intervention_status, **usage}
+                    on_observation(page)
+                    observations.append(
+                        {
+                            "tool": "browser_action_error",
+                            "result": {"action": action, "state": page},
+                        }
+                    )
+                    current_image, _ = browser.screenshot()
+                    continue
+                on_action(action, target_label, "completed")
+                page, intervention_status = handle_intervention(browser, page)
+                if intervention_status:
+                    return {"status": intervention_status, **usage}
                 on_observation(page)
-                observations.append(
-                    {"tool": "browser_action_error", "result": {"action": action, "state": page}}
-                )
-                current_image, _ = browser.screenshot()
-                continue
-            on_action(action, target_label, "completed")
-            on_observation(page)
-            current_image, redacted = browser.screenshot()
-            on_screenshot(page, current_image, "after_action", target_label, redacted)
-            observations.append({"tool": call.name, "result": page})
-    return {"status": "action_limit", **usage}
+                current_image, redacted = browser.screenshot()
+                on_screenshot(page, current_image, "after_action", target_label, redacted)
+                observations.append({"tool": call.name, "result": page})
+        return {"status": "action_limit", **usage}
+    finally:
+        if handoffs is not None and owner_id is not None and task_id is not None:
+            handoffs.unregister(owner_id, task_id)

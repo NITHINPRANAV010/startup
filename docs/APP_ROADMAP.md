@@ -50,15 +50,17 @@ Keep work milestone-based and verify each milestone before expanding scope.
 - Automated test coverage is complete. Manual OAuth authorization and real provider verification remain pending local Google Cloud configuration. See [Milestone 5A setup](MILESTONE5A_SETUP.md).
 - Do not send real email-content to the current unpaid Gemini API; Workspace/Gemini policy and any required restricted-scope assessment must be reviewed before production.
 
-## Milestone 6 — active; later milestones planned
+## Milestone 6 — active; controlled-site scope only
 
-6. **Autonomous Browser Use:** 6A controlled authenticated research is complete and manually accepted. 6B live browser workspace and safe DOM interaction are implemented; automated checks and the production Web build pass, with user visual review pending. External websites and consequential actions remain gated.
-7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight.
-8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes.
+6. **Autonomous Browser Use:** 6A research, 6B live workspace, and 6C synthetic movie booking are verified; 6D seamless human handoff is implemented and automatically verified, with the user's final manual acceptance pending. External websites and real consequential actions remain gated.
+7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight. **Show It Once:** with explicit consent, convert a demonstration into editable semantic steps that adapt to current application state; never treat recorded coordinates as the workflow.
+8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes. **Show It Once** workflows can be scheduled only with user review and bounded approval. **Remember My Rules, Not My Clicks:** offer user-inspectable, editable, and deletable recurring constraints separately from task-specific instructions.
 9. **Real-time voice assistant:** cross-platform voice interaction with explicit microphone permissions.
 10. **Personal memory:** user-controlled storage, retrieval, review, and deletion.
 11. **Smart home and IoT:** permission-scoped device integrations and safe execution.
 12. **Native application releases:** production packaging and platform validation.
 13. **Wearable AI wristband:** hardware development after the core assistant is reliable.
+
+**Seamless Handoff (6D):** Aster can pause, hand control to the user, then continue the original objective from the current page. Future voice and wearable interfaces may expose “Aster, stop,” “Let me take over,” “Continue where you left off,” “Remember this preference,” and “Do this the same way next time.” These voice commands, preference memory, and demonstration learning are future work; they are not implemented in 6D.
 
 Milestone 5A keeps real Gmail sending disabled pending its separate historical reliability safeguard. Milestone 6A was manually accepted by the user on 15 December 2026. External browsing is not enabled.

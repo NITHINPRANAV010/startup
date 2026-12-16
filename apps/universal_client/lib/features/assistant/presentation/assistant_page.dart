@@ -100,12 +100,30 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                   task: task,
                   events: workspace?.events ?? const [],
                   images: workspace?.browserImages ?? const {},
+                  privateFrame: workspace?.browserPrivateFrame,
+                  savedSessions: workspace?.browserSavedSessions ?? const [],
                   onPause: () => ref
                       .read(agentWorkspaceProvider.notifier)
                       .controlBrowser(task.id, pause: true),
-                  onResume: () => ref
+                  onResume: (saveSession) => ref
                       .read(agentWorkspaceProvider.notifier)
-                      .controlBrowser(task.id, pause: false),
+                      .controlBrowser(
+                        task.id,
+                        pause: false,
+                        saveSession: saveSession,
+                      ),
+                  onTakeControl: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .takeBrowserControl(task.id),
+                  onPrivateInput: (input) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .sendBrowserInput(task.id, input),
+                  onUseSavedSession: (sessionId) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .useBrowserSavedSession(task.id, sessionId),
+                  onDeleteSavedSession: (sessionId) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .deleteBrowserSavedSession(sessionId),
                   onStop: () =>
                       ref.read(agentWorkspaceProvider.notifier).cancel(task.id),
                 ),
@@ -512,13 +530,31 @@ class _TaskWorkflow extends ConsumerWidget {
                   task: task,
                   events: workspace?.events ?? const [],
                   images: workspace?.browserImages ?? const {},
+                  privateFrame: workspace?.browserPrivateFrame,
+                  savedSessions: workspace?.browserSavedSessions ?? const [],
                   compact: true,
                   onPause: () => ref
                       .read(agentWorkspaceProvider.notifier)
                       .controlBrowser(task.id, pause: true),
-                  onResume: () => ref
+                  onResume: (saveSession) => ref
                       .read(agentWorkspaceProvider.notifier)
-                      .controlBrowser(task.id, pause: false),
+                      .controlBrowser(
+                        task.id,
+                        pause: false,
+                        saveSession: saveSession,
+                      ),
+                  onTakeControl: () => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .takeBrowserControl(task.id),
+                  onPrivateInput: (input) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .sendBrowserInput(task.id, input),
+                  onUseSavedSession: (sessionId) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .useBrowserSavedSession(task.id, sessionId),
+                  onDeleteSavedSession: (sessionId) => ref
+                      .read(agentWorkspaceProvider.notifier)
+                      .deleteBrowserSavedSession(sessionId),
                   onStop: () =>
                       ref.read(agentWorkspaceProvider.notifier).cancel(task.id),
                 ),
@@ -571,6 +607,17 @@ class _TaskWorkflow extends ConsumerWidget {
                   verified: task.result!['verified'] == true,
                   simulated: task.simulated,
                 ),
+                if (task.result!['approval_changes'] is List)
+                  _ApprovalChangesCard(
+                    changes: (task.result!['approval_changes'] as List)
+                        .whereType<Map>()
+                        .map(
+                          (change) => change.map(
+                            (key, value) => MapEntry(key.toString(), value),
+                          ),
+                        )
+                        .toList(growable: false),
+                  ),
                 if (task.result!['controlled_test_site'] == true)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -601,6 +648,8 @@ class _TaskWorkflow extends ConsumerWidget {
                       ? 'The selected seats exceed your stated total budget. No booking was prepared; ask Aster to find another option.'
                       : task.errorCode == 'movie_booking_seats_not_adjacent'
                       ? 'The selected seats were not adjacent. No booking was prepared; ask Aster to choose another option.'
+                      : task.errorCode == 'browser_interrupted'
+                      ? 'The backend restarted and closed this browser session. Aster did not replay the task. Review its activity, then start a new task if you still want to continue.'
                       : 'Task stopped (${task.errorCode}). Review its activity and refresh backend state before trying again.',
                 ),
                 if (task.errorCode == 'gmail_send_outcome_unknown')
@@ -672,6 +721,55 @@ String _resultMessage(Map<String, Object?> result) {
         '₹${booking['total_price']}. No payment was taken.';
   }
   return result['message'] as String? ?? note ?? 'Task result received.';
+}
+
+class _ApprovalChangesCard extends StatelessWidget {
+  const _ApprovalChangesCard({required this.changes});
+
+  final List<Map> changes;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Booking details changed · review again',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 6),
+          for (final change in changes)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '${_changeLabel(change['field']?.toString())}: '
+                '${_changeValue(change['approved'])} → '
+                '${_changeValue(change['current'])}',
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  static String _changeLabel(String? field) => switch (field) {
+    'unit_price' => 'Price per ticket',
+    'total_price' => 'Total price',
+    'show_date_label' => 'Date',
+    'showtime' => 'Showtime',
+    'movie_name' => 'Movie',
+    'theatre_name' => 'Theatre',
+    'seats' => 'Seats',
+    _ => field ?? 'Booking detail',
+  };
+
+  static String _changeValue(Object? value) {
+    if (value is num) return '₹${value.toString()}';
+    if (value is List) return value.join(', ');
+    return value?.toString() ?? 'Unknown';
+  }
 }
 
 class _ExecutionContextPanel extends StatelessWidget {

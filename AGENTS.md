@@ -31,12 +31,13 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 
 ## Current milestone status
 
-- Milestone 6A controlled-site browser integration is complete and user-accepted.
-- Milestone 6B live browser workspace and intelligent controlled-site interaction is verified; authenticated task events and screenshot previews were checked, and the user confirmed the 9:30 AM result.
-- Milestone 6C adds a controlled, synthetic movie booking workflow behind persisted reservations and exact user approval; live Gemini acceptance remains pending manual testing.
-- Keep browsing restricted to the synthetic fixture site. Browser screenshots are temporary, redacted, and user-owned; pause/stop controls take effect at operation checkpoints.
+- Milestones 6A and 6B are complete and user-accepted. Milestone 6C's controlled movie workflow is verified end to end, including persisted reservation, exact approval, simulated checkout and independent fixture confirmation.
+- Milestone 6D implements secure handoff for sign-in, CAPTCHA/MFA, missing input, and blocked states. Automated synthetic login, recovery, task continuation, explicit encrypted session saving/reuse, isolation, and changed-approval checks pass; the user's final in-app 6D acceptance remains pending.
+- Keep browsing restricted to the synthetic fixture site. Public browser observations are suppressed during private takeover; the owner-only private frame is temporary and not persisted. Pause/stop controls take effect at operation checkpoints.
 - Movie checkout is simulation-only and never contacts a cinema or payment provider. Keep real external-site browser actions disabled until separately reviewed and authorized.
 
 ## Product roadmap priorities
 
 Prioritize autonomous browser interaction (Milestone 6), then native application interaction (7), reminders and persistent automation (8), real-time voice (9), personal memory (10), smart home and IoT (11), native releases (12), and a wearable wristband (13). Real Gmail sending remains disabled while its separate reliability restriction is unresolved. Keep external-site browser access gated until separately reviewed and authorized.
+
+Product principles: **Seamless Handoff** lets Aster stop, hand control to the user, and continue with the original goal. **Show It Once** (Milestones 7–8) may turn a user-consented demonstration into editable semantic steps that adapt to fresh page state; do not record fixed coordinates. **Remember My Rules, Not My Clicks** (Milestones 8 and 10) means user-inspectable, editable, and deletable preferences, separated from temporary instructions. Voice and wearable handoff commands are future interfaces only; do not implement demonstration learning, persistent preference memory, or wearable behavior as part of 6D.

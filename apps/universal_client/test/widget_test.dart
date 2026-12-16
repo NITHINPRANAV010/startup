@@ -76,9 +76,15 @@ void main() {
                   task: task,
                   events: events,
                   images: const {},
+                  privateFrame: null,
+                  savedSessions: const [],
                   compact: true,
                   onPause: () => paused = true,
-                  onResume: () => paused = false,
+                  onResume: (_) => paused = false,
+                  onTakeControl: () {},
+                  onPrivateInput: (_) {},
+                  onUseSavedSession: (_) {},
+                  onDeleteSavedSession: (_) {},
                   onStop: () => stopped = true,
                 ),
               ],
@@ -102,6 +108,64 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Browser workspace'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'browser takeover explains intervention and gives the user control',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var tookControl = false;
+      final task = TaskSnapshot(
+        id: 'login-task',
+        command: 'Prepare the booking',
+        status: TaskStatus.waitingForInput,
+        sequence: 2,
+        steps: const [],
+        browserActive: true,
+        browserPaused: true,
+        browserControlMode: 'takeover_required',
+        browserInterventionReason: 'mfa_required',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                BrowserWorkspacePanel(
+                  task: task,
+                  events: const [],
+                  images: const {},
+                  privateFrame: null,
+                  savedSessions: const [],
+                  compact: true,
+                  onPause: () {},
+                  onResume: (_) {},
+                  onTakeControl: () => tookControl = true,
+                  onPrivateInput: (_) {},
+                  onUseSavedSession: (_) {},
+                  onDeleteSavedSession: (_) {},
+                  onStop: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.textContaining('Complete the one-time code'), findsOneWidget);
+      expect(find.text('Take control'), findsOneWidget);
+      expect(
+        find.text('Take control to open the private sign-in view.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Take control'));
+      expect(tookControl, isTrue);
     },
   );
 
