@@ -117,6 +117,9 @@ $hyperRule = Get-NetFirewallHyperVRule -VMCreatorId $creator |
 $otherOutboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creator |
   Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Outbound' -and
     $_.Action -eq 'Allow' -and $_.Name -ne 'AsterBrowserProxyOnly' }})
+$otherInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creator |
+  Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and
+    $_.Action -eq 'Allow' -and $_.Name -ne 'AsterBrowserProxyOnly' }})
 $hostRule = Get-NetFirewallRule -PolicyStore ActiveStore `
   -Name 'AsterBrowserEgressGateway' -ErrorAction SilentlyContinue
 $hyperRuleOk = $false
@@ -151,8 +154,9 @@ if ($null -ne $hostRule) {{
   enabled=$setting.Enabled
   outbound_blocked=($setting.DefaultOutboundAction -eq 'Block')
   inbound_blocked=($setting.DefaultInboundAction -eq 'Block')
-  host_policy_merge_disabled=($setting.AllowHostPolicyMerge -eq $false)
+  host_policy_merge_enabled=($setting.AllowHostPolicyMerge -eq $true)
   no_other_outbound_allow=($otherOutboundAllows.Count -eq 0)
+  no_other_inbound_allow=($otherInboundAllows.Count -eq 0)
   loopback_disabled=(-not $setting.LoopbackEnabled)
   outbound_proxy_rule=$hyperRuleOk
   inbound_proxy_rule=$hostRuleOk
@@ -164,8 +168,9 @@ if ($null -ne $hostRule) {{
         and value.get("enabled") is True
         and value.get("outbound_blocked") is True
         and value.get("inbound_blocked") is True
-        and value.get("host_policy_merge_disabled") is True
+        and value.get("host_policy_merge_enabled") is True
         and value.get("no_other_outbound_allow") is True
+        and value.get("no_other_inbound_allow") is True
         and value.get("loopback_disabled") is True
         and value.get("outbound_proxy_rule") is True
         and value.get("inbound_proxy_rule") is True

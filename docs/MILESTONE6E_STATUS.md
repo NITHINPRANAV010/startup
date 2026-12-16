@@ -20,9 +20,11 @@
 
 ## Host firewall gate not yet applied
 
-The prepared host policy has **not** been applied. An unprivileged read-only query of Hyper-V firewall settings was denied by Windows CIM permissions, so this session cannot confirm the current defaults. The script requires an elevated PowerShell session and affects **all WSL distributions that share the WSL VM creator ID**, not only Ubuntu. It changes WSL Hyper-V defaults to block inbound and outbound traffic, disables guest-host loopback and host-policy merge, allows only outbound TCP port `31337` from WSL to the detected Windows WSL adapter, and adds a Windows inbound rule for that port limited to the current WSL subnet and adapter. It refuses to apply if an unrelated WSL outbound allow rule exists. This temporarily blocks unrelated outbound traffic from every such WSL distribution. A backup and rollback option are provided.
+The prepared host policy has **not** been applied. The current WSL inventory contains one distribution, Ubuntu on WSL2. Hyper-V firewall settings are scoped by WSL's shared VM creator ID, so this policy necessarily affects every WSL2 distribution under that ID, including distributions added later. It does not change Windows Firewall defaults or Windows network adapters. The single Windows inbound exception is restricted to the WSL virtual adapter, its current local address, the WSL subnet, and TCP port `31337`. Windows browsing and applications using their normal Windows network interfaces remain outside the rule scope. WSL outbound networking is blocked except for the gateway, and guest-host localhost access is disabled. WSL-dependent tools that rely on localhost forwarding or guest internet access may therefore be affected.
 
-After reviewing this scope and authorizing the change, run the following from a normal PowerShell window. It opens an elevated PowerShell process and triggers the Windows UAC prompt:
+The reviewed script preserves the existing Windows host-policy merge setting and refuses to continue if that setting is already disabled. It also refuses unrelated enabled WSL inbound/outbound allow rules and unowned Aster-reserved rule names. Before changing anything, it prints the WSL distribution inventory and requires the administrator to type `APPLY`. Its versioned backup records the original Hyper-V settings and which Aster rules the script owns. Rollback removes only those recorded rules and restores the saved settings. The script has not been run, so rollback has been syntax- and code-reviewed but not exercised against the live firewall.
+
+After reviewing this scope and authorizing the change, run the following from a normal PowerShell window. It opens an elevated PowerShell process and triggers the Windows UAC prompt. The script then displays the current WSL distributions and asks for `APPLY` before making changes:
 
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Agentic-ai\scripts\configure_wsl_browser_firewall.ps1'
@@ -53,6 +55,14 @@ No public website was opened as part of the current worker health checks. No pai
 - Flutter formatting and static analysis: passed. Flutter suite: **25 passed**. Production Web build: passed with local public Supabase client configuration loaded into an ignored temporary build-define file; its contents were not printed or committed.
 - The FastAPI health endpoint returned `ok` with Gemini mode `live`. The production Web build returned HTTP 200, and the configured Flutter origin passed a CORS preflight. The backend reported `public_browser: disabled`; no authenticated command or public website was used.
 - Windows ARM64 Flutter desktop and Android builds were outside this web-first check. Previous requirements and environment blockers remain in [cross-platform status](CROSS_PLATFORM.md).
+
+## Pre-authorization firewall review (16 December 2026)
+
+- Read-only WSL checks found one installed distro, Ubuntu on WSL2, and returned `aarch64`. Its dedicated runtime reports Python 3.14.4 and Playwright 1.66.0. The prior systemd worker isolation preflight remains the source for Chromium sandbox and namespace results.
+- Microsoft documents Hyper-V firewall settings as scoped by VM creator ID. The WSL creator ID is shared by WSL distributions, so Windows exposes no per-distro scope for this policy. See [Microsoft's Hyper-V firewall documentation](https://learn.microsoft.com/windows/security/operating-system-security/network-security/windows-firewall/hyper-v-firewall).
+- Review found that the earlier script disabled host-policy merging and could remove reserved-name rules without proving ownership. The revised script preserves host-policy merging, refuses if it is already disabled, lists WSL distros, requires typing `APPLY`, rejects unreviewed inbound/outbound allow rules, validates reserved rules, and records rule ownership plus the exact adapter scope in a versioned backup. Rollback verifies rule ownership and restored settings before deleting the backup.
+- The script parses successfully in PowerShell. Backend Ruff checks and the complete backend suite passed, with two PostgreSQL-only Gmail concurrency tests skipped because the separate test database URL was not exported. Flutter formatting and analysis passed, all 25 Flutter tests passed, and the production Web build succeeded.
+- No firewall change has been applied. The live Hyper-V configuration and rollback have not been exercised. Ordinary Windows network interfaces and firewall defaults are outside the script's scope. WSL networking and host-to-WSL localhost forwarding are affected by design, so WSL-dependent tools may need adjustment.
 
 ## Files
 

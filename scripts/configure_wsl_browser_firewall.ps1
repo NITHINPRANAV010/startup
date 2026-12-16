@@ -35,21 +35,101 @@ function Get-WslAdapter {
   }
 }
 
+function Test-AsterHyperVRule {
+  param($Rule, [string]$Address, [int]$AllowedPort)
+  if ($null -eq $Rule) { return $false }
+  $remotePorts = @($Rule.RemotePorts | ForEach-Object { "$($_)" })
+  $remoteAddresses = @($Rule.RemoteAddresses | ForEach-Object { "$($_)" })
+  return ($Rule.Name -eq $hyperVRuleName -and
+    $Rule.DisplayName -eq 'Aster WSL browser proxy only' -and
+    $Rule.Enabled -eq 'True' -and $Rule.Direction -eq 'Outbound' -and
+    $Rule.Action -eq 'Allow' -and $Rule.Protocol -eq 'TCP' -and
+    $remotePorts.Count -eq 1 -and $remotePorts[0] -eq "$AllowedPort" -and
+    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq $Address)
+}
+
+function Test-AsterHostRule {
+  param($Rule, $Adapter, [int]$AllowedPort)
+  if ($null -eq $Rule) { return $false }
+  $portFilter = $Rule | Get-NetFirewallPortFilter
+  $addressFilter = $Rule | Get-NetFirewallAddressFilter
+  $interfaceFilter = $Rule | Get-NetFirewallInterfaceFilter
+  $localAddresses = @($addressFilter.LocalAddress | ForEach-Object { "$($_)" })
+  $remoteAddresses = @($addressFilter.RemoteAddress | ForEach-Object { "$($_)" })
+  $localPorts = @($portFilter.LocalPort | ForEach-Object { "$($_)" })
+  $remotePorts = @($portFilter.RemotePort | ForEach-Object { "$($_)" })
+  $interfaces = @($interfaceFilter.InterfaceAlias | ForEach-Object { "$($_)" })
+  return ($Rule.Name -eq $hostRuleName -and
+    $Rule.DisplayName -eq 'Aster WSL browser egress gateway' -and
+    $Rule.Enabled -eq 'True' -and $Rule.Direction -eq 'Inbound' -and
+    $Rule.Action -eq 'Allow' -and $Rule.Profile -eq 'Any' -and
+    $Rule.EdgeTraversalPolicy -eq 'Block' -and $portFilter.Protocol -eq 'TCP' -and
+    $localPorts.Count -eq 1 -and $localPorts[0] -eq "$AllowedPort" -and
+    $remotePorts.Count -eq 1 -and $remotePorts[0] -eq 'Any' -and
+    $localAddresses.Count -eq 1 -and $localAddresses[0] -eq $Adapter.Address -and
+    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq $Adapter.Network -and
+    $interfaces.Count -eq 1 -and $interfaces[0] -eq $Adapter.Alias)
+}
+
 if ($Rollback) {
   if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
     throw 'No Aster firewall backup exists. No settings were changed.'
   }
   $backup = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
-  Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue |
-    Remove-NetFirewallRule -ErrorAction SilentlyContinue
-  Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName } |
-    Remove-NetFirewallHyperVRule -ErrorAction SilentlyContinue
+  $hyperRules = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+    Where-Object { $_.Name -eq $hyperVRuleName })
+  $hostRules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue)
+  $backupProperties = @($backup.PSObject.Properties.Name)
+  $hasOwnershipMetadata = ($backup.Version -eq 2 -and $backup.VMCreatorId -eq $creatorId -and
+    $backupProperties -contains 'CreatedHyperVRule' -and $backupProperties -contains 'CreatedHostRule' -and
+    $backupProperties -contains 'HostAddress' -and $backupProperties -contains 'HostNetwork' -and
+    $backupProperties -contains 'HostInterface' -and $backupProperties -contains 'GatewayPort')
+  if (-not $hasOwnershipMetadata -and ($hyperRules.Count -gt 0 -or $hostRules.Count -gt 0)) {
+    throw 'The backup cannot prove ownership of the existing Aster-named rules. No firewall settings were changed.'
+  }
+  if ($hasOwnershipMetadata) {
+    $backupAdapter = [pscustomobject]@{
+      Address = [string]$backup.HostAddress
+      Network = [string]$backup.HostNetwork
+      Alias = [string]$backup.HostInterface
+    }
+    if (($hyperRules.Count -gt 0 -and
+        ($backup.CreatedHyperVRule -ne $true -or
+          @($hyperRules | Where-Object {
+            -not (Test-AsterHyperVRule $_ $backupAdapter.Address ([int]$backup.GatewayPort))
+          }).Count -gt 0)) -or
+        ($hostRules.Count -gt 0 -and
+          ($backup.CreatedHostRule -ne $true -or
+            @($hostRules | Where-Object {
+              -not (Test-AsterHostRule $_ $backupAdapter ([int]$backup.GatewayPort))
+            }).Count -gt 0))) {
+      throw 'A named firewall rule no longer matches the saved Aster policy. No firewall settings were changed.'
+    }
+    if ($backup.CreatedHostRule -eq $true) {
+      $hostRules | Remove-NetFirewallRule -ErrorAction Stop
+    }
+    if ($backup.CreatedHyperVRule -eq $true) {
+      $hyperRules | Remove-NetFirewallHyperVRule -ErrorAction Stop
+    }
+  }
+  if (@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue).Count -gt 0 -or
+      @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName }).Count -gt 0) {
+    throw 'Aster firewall rule removal could not be verified. The backup has been retained.'
+  }
   Set-NetFirewallHyperVVMSetting -Name $creatorId `
     -Enabled ([string]$backup.Enabled) `
     -DefaultInboundAction ([string]$backup.DefaultInboundAction) `
     -DefaultOutboundAction ([string]$backup.DefaultOutboundAction) `
     -LoopbackEnabled ([string]$backup.LoopbackEnabled) `
     -AllowHostPolicyMerge ([string]$backup.AllowHostPolicyMerge)
+  $restored = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creatorId
+  if ($restored.Enabled -ne $backup.Enabled -or
+      $restored.DefaultInboundAction -ne $backup.DefaultInboundAction -or
+      $restored.DefaultOutboundAction -ne $backup.DefaultOutboundAction -or
+      $restored.LoopbackEnabled -ne $backup.LoopbackEnabled -or
+      $restored.AllowHostPolicyMerge -ne $backup.AllowHostPolicyMerge) {
+    throw 'Firewall settings did not match the saved backup. The backup has been retained.'
+  }
   Remove-Item -LiteralPath $backupPath -Force
   Write-Output 'Removed only the Aster egress rules and restored the saved WSL Hyper-V firewall settings.'
   exit 0
@@ -59,29 +139,80 @@ $settings = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creat
 if ($null -eq $settings -or $settings.Enabled -ne $true) {
   throw 'Hyper-V Firewall is not enabled for WSL. No firewall policy was changed.'
 }
+$wslDistributions = & wsl.exe --list --verbose
+if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate WSL distributions. No firewall policy was changed.' }
+Write-Output 'This policy is shared by WSL distributions using the WSL VM creator ID. Current distributions are:'
+$wslDistributions | ForEach-Object { Write-Output $_ }
+if ($settings.AllowHostPolicyMerge -ne $true) {
+  throw 'WSL host-policy merging is already disabled. The script will not change or bypass the existing host policy.'
+}
+$confirmation = Read-Host 'This changes WSL2 networking for every distribution above. Type APPLY to continue'
+if ($confirmation -cne 'APPLY') { throw 'Confirmation was not entered. No firewall policy was changed.' }
 $unrelatedOutboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
   Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Outbound' -and
     $_.Action -eq 'Allow' -and $_.Name -ne $hyperVRuleName })
 if ($unrelatedOutboundAllows.Count -gt 0) {
   throw 'An unrelated WSL outbound allow rule exists. Review it before applying the Aster egress policy. No firewall policy was changed.'
 }
+$unrelatedInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and
+    $_.Action -eq 'Allow' -and $_.Name -ne $hyperVRuleName })
+if ($unrelatedInboundAllows.Count -gt 0) {
+  throw 'An unrelated WSL inbound allow rule exists. Review it before applying the Aster isolation policy. No firewall policy was changed.'
+}
 $adapter = Get-WslAdapter
 $oldHyperRule = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName })
 $oldHostRule = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue)
-if (($oldHyperRule.Count -gt 0 -and $oldHyperRule[0].DisplayName -ne 'Aster WSL browser proxy only') -or
-    ($oldHostRule.Count -gt 0 -and $oldHostRule[0].DisplayName -ne 'Aster WSL browser egress gateway')) {
-  throw 'A firewall rule already uses an Aster rule name with a different display name. No changes were made.'
+if (($oldHyperRule.Count -gt 0 -or $oldHostRule.Count -gt 0) -and
+    -not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
+  throw 'A firewall rule already uses an Aster-reserved name but no ownership backup exists. Review it manually. No firewall policy was changed.'
+}
+if (Test-Path -LiteralPath $backupPath -PathType Leaf) {
+  $existingBackup = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
+  $backupProperties = @($existingBackup.PSObject.Properties.Name)
+  if ($existingBackup.Version -ne 2 -or $existingBackup.VMCreatorId -ne $creatorId -or
+      $backupProperties -notcontains 'CreatedHyperVRule' -or
+      $backupProperties -notcontains 'CreatedHostRule' -or
+      $backupProperties -notcontains 'HostAddress' -or
+      $backupProperties -notcontains 'HostNetwork' -or
+      $backupProperties -notcontains 'HostInterface' -or
+      $backupProperties -notcontains 'GatewayPort' -or
+      $existingBackup.CreatedHyperVRule -ne $true -or $existingBackup.CreatedHostRule -ne $true) {
+    throw 'The existing backup has no verified Aster rule ownership metadata. Review it manually. No firewall policy was changed.'
+  }
+  if ($existingBackup.HostAddress -ne $adapter.Address -or
+      $existingBackup.HostNetwork -ne $adapter.Network -or
+      $existingBackup.HostInterface -ne $adapter.Alias -or
+      [int]$existingBackup.GatewayPort -ne $port) {
+    throw 'The WSL adapter changed since the saved policy. Roll back first, then review and reapply. No changes were made.'
+  }
+  if ($oldHyperRule.Count -gt 0 -and -not (Test-AsterHyperVRule $oldHyperRule[0] $adapter.Address $port)) {
+    throw 'The existing Aster Hyper-V rule has unexpected settings. Roll back or review it manually. No firewall policy was changed.'
+  }
+  if ($oldHostRule.Count -gt 0 -and -not (Test-AsterHostRule $oldHostRule[0] $adapter $port)) {
+    throw 'The existing Aster host rule has unexpected settings. Roll back or review it manually. No firewall policy was changed.'
+  }
 }
 
+$backupCreatedByThisRun = $false
 if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
   New-Item -ItemType Directory -Path $backupDirectory -Force | Out-Null
   [pscustomobject]@{
+    Version = 2
+    VMCreatorId = $creatorId
+    CreatedHyperVRule = $true
+    CreatedHostRule = $true
+    HostAddress = $adapter.Address
+    HostNetwork = $adapter.Network
+    HostInterface = $adapter.Alias
+    GatewayPort = $port
     Enabled = $settings.Enabled
     DefaultInboundAction = $settings.DefaultInboundAction
     DefaultOutboundAction = $settings.DefaultOutboundAction
     LoopbackEnabled = $settings.LoopbackEnabled
     AllowHostPolicyMerge = $settings.AllowHostPolicyMerge
   } | ConvertTo-Json | Set-Content -LiteralPath $backupPath -Encoding UTF8
+  $backupCreatedByThisRun = $true
 }
 
 $createdHyperRule = $false
@@ -106,7 +237,7 @@ try {
 
   Set-NetFirewallHyperVVMSetting -Name $creatorId `
     -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Block `
-    -LoopbackEnabled False -AllowHostPolicyMerge False
+    -LoopbackEnabled False
 
   Write-Output "Applied WSL-only outbound block and gateway exception on $($adapter.Address):$port."
   Write-Output "The host inbound rule is limited to $($adapter.Network) on interface $($adapter.Alias)."
@@ -114,13 +245,20 @@ try {
   Write-Output "Rollback command: Set-ExecutionPolicy -Scope Process Bypass -Force; & '$PSCommandPath' -Rollback"
 }
 catch {
+  $applyError = $_
   if ($createdHostRule) {
     Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue |
-      Remove-NetFirewallRule -ErrorAction SilentlyContinue
+      Where-Object { $_.DisplayName -eq 'Aster WSL browser egress gateway' } |
+      Remove-NetFirewallRule -ErrorAction Stop
   }
   if ($createdHyperRule) {
-    Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName } |
-      Remove-NetFirewallHyperVRule -ErrorAction SilentlyContinue
+    Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+      Where-Object { $_.Name -eq $hyperVRuleName -and $_.DisplayName -eq 'Aster WSL browser proxy only' } |
+      Remove-NetFirewallHyperVRule -ErrorAction Stop
+  }
+  if (@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue).Count -gt 0 -or
+      @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName }).Count -gt 0) {
+    throw "Firewall application failed and its new rules could not be removed. The backup remains at $backupPath. Original error: $applyError"
   }
   $backup = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
   Set-NetFirewallHyperVVMSetting -Name $creatorId `
@@ -129,5 +267,14 @@ catch {
     -DefaultOutboundAction ([string]$backup.DefaultOutboundAction) `
     -LoopbackEnabled ([string]$backup.LoopbackEnabled) `
     -AllowHostPolicyMerge ([string]$backup.AllowHostPolicyMerge)
-  throw
+  $restored = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creatorId
+  if ($restored.Enabled -ne $backup.Enabled -or
+      $restored.DefaultInboundAction -ne $backup.DefaultInboundAction -or
+      $restored.DefaultOutboundAction -ne $backup.DefaultOutboundAction -or
+      $restored.LoopbackEnabled -ne $backup.LoopbackEnabled -or
+      $restored.AllowHostPolicyMerge -ne $backup.AllowHostPolicyMerge) {
+    throw "Firewall application failed and restoration could not be verified. The backup remains at $backupPath. Original error: $applyError"
+  }
+  if ($backupCreatedByThisRun) { Remove-Item -LiteralPath $backupPath -Force }
+  throw $applyError
 }
