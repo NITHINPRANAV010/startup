@@ -60,7 +60,7 @@ def test_firewall_preflight_preserves_host_policy_merging(monkeypatch):
             "inbound_blocked": True,
             "host_policy_merge_enabled": True,
             "no_other_outbound_allow": True,
-            "no_other_inbound_allow": True,
+            "no_unreviewed_inbound_allow": True,
             "loopback_disabled": True,
             "outbound_proxy_rule": True,
             "inbound_proxy_rule": True,
@@ -72,6 +72,8 @@ def test_firewall_preflight_preserves_host_policy_merging(monkeypatch):
     assert verify_windows_firewall(network)
     assert "AllowHostPolicyMerge -eq $true" in captured["script"]
     assert "host_policy_merge_disabled" not in captured["script"]
+    assert "WslCore-Allow-Inbound-$($signature.Id)" in captured["script"]
+    assert "mDNS-IPv4" in captured["script"]
 
 
 def test_firewall_preflight_fails_if_host_policy_merging_is_disabled(monkeypatch):
@@ -84,7 +86,7 @@ def test_firewall_preflight_fails_if_host_policy_merging_is_disabled(monkeypatch
             "inbound_blocked": True,
             "host_policy_merge_enabled": False,
             "no_other_outbound_allow": True,
-            "no_other_inbound_allow": True,
+            "no_unreviewed_inbound_allow": True,
             "loopback_disabled": True,
             "outbound_proxy_rule": True,
             "inbound_proxy_rule": True,
@@ -95,7 +97,7 @@ def test_firewall_preflight_fails_if_host_policy_merging_is_disabled(monkeypatch
     assert not verify_windows_firewall(network)
 
 
-@pytest.mark.parametrize("allow_field", ["no_other_outbound_allow", "no_other_inbound_allow"])
+@pytest.mark.parametrize("allow_field", ["no_other_outbound_allow", "no_unreviewed_inbound_allow"])
 def test_firewall_preflight_fails_if_unreviewed_allow_rules_exist(monkeypatch, allow_field):
     result = {
         "enabled": True,
@@ -103,7 +105,7 @@ def test_firewall_preflight_fails_if_unreviewed_allow_rules_exist(monkeypatch, a
         "inbound_blocked": True,
         "host_policy_merge_enabled": True,
         "no_other_outbound_allow": True,
-        "no_other_inbound_allow": True,
+        "no_unreviewed_inbound_allow": True,
         "loopback_disabled": True,
         "outbound_proxy_rule": True,
         "inbound_proxy_rule": True,
@@ -122,5 +124,8 @@ def test_firewall_script_requires_confirmation_and_tracks_rule_ownership():
     assert "Type APPLY to continue" in script
     assert "CreatedHyperVRule = $true" in script
     assert "CreatedHostRule = $true" in script
+    assert "Test-WslCoreInboundRule" in script
+    assert "WslCore-Allow-Inbound-$($signature.Id)" in script
+    assert "ICMPv4" in script
     assert "No firewall policy was changed." in script
     assert "-AllowHostPolicyMerge False" not in script

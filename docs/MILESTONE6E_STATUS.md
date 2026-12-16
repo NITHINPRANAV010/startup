@@ -22,9 +22,9 @@
 
 The prepared host policy has **not** been applied. The current WSL inventory contains one distribution, Ubuntu on WSL2. Hyper-V firewall settings are scoped by WSL's shared VM creator ID, so this policy necessarily affects every WSL2 distribution under that ID, including distributions added later. It does not change Windows Firewall defaults or Windows network adapters. The single Windows inbound exception is restricted to the WSL virtual adapter, its current local address, the WSL subnet, and TCP port `31337`. Windows browsing and applications using their normal Windows network interfaces remain outside the rule scope. WSL outbound networking is blocked except for the gateway, and guest-host localhost access is disabled. WSL-dependent tools that rely on localhost forwarding or guest internet access may therefore be affected.
 
-The reviewed script preserves the existing Windows host-policy merge setting and refuses to continue if that setting is already disabled. It also refuses unrelated enabled WSL inbound/outbound allow rules and unowned Aster-reserved rule names. Before changing anything, it prints the WSL distribution inventory and requires the administrator to type `APPLY`. Its versioned backup records the original Hyper-V settings and which Aster rules the script owns. Rollback removes only those recorded rules and restores the saved settings. The script has not been run, so rollback has been syntax- and code-reviewed but not exercised against the live firewall.
+The reviewed script preserves the existing Windows host-policy merge setting and refuses to continue if that setting is already disabled. It refuses unrelated enabled WSL outbound allows and unreviewed inbound allows. It recognizes only the four exact WSL Core ICMP and multicast-DNS inbound rules, validates their names, protocols, ports, and address scope, and preserves them. Before changing anything, it prints the WSL distribution inventory and requires the administrator to type `APPLY`. Its versioned backup records the original Hyper-V settings and which Aster rules the script owns. Rollback removes only those recorded rules and restores the saved settings. The script has not been run successfully, so rollback has been syntax- and code-reviewed but not exercised against the live firewall.
 
-After reviewing this scope and authorizing the change, run the following from a normal PowerShell window. It opens an elevated PowerShell process and triggers the Windows UAC prompt. The script then displays the current WSL distributions and asks for `APPLY` before making changes:
+The user has authorized this policy. To apply the corrected version, run the following from a normal PowerShell window. It opens an elevated PowerShell process and triggers the Windows UAC prompt. The script then displays the current WSL distributions and asks for `APPLY` before making changes:
 
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Agentic-ai\scripts\configure_wsl_browser_firewall.ps1'
@@ -40,7 +40,7 @@ Once applied, restart FastAPI. Keep `ENABLE_PUBLIC_BROWSER=false` until the back
 
 ## Remaining acceptance work
 
-1. Obtain explicit user authorization for the cross-distribution firewall policy and apply it from elevated PowerShell.
+1. The user has authorized the cross-distribution firewall policy. Apply the corrected script from elevated PowerShell and type `APPLY` after reviewing its current distro list.
 2. Confirm FastAPI's health and Flutter's authenticated request while public browsing is enabled. Verify no browser task starts if any firewall setting or worker check drifts.
 3. Run a live, read-only command on `docs.python.org`. Verify actual navigation/action events and streamed screenshots arrive in Flutter during execution, then verify the returned quote and source link against the observed page.
 4. Verify pause, resume, stop and cancellation during a live operation. Confirm profiles, namespaces, veth links and nftables task tables are removed afterwards.
@@ -51,18 +51,24 @@ No public website was opened as part of the current worker health checks. No pai
 ## Verification record (16 December 2026)
 
 - WSL worker installation and systemd-supervised preflight: passed. ARM64, worker files, inaccessible Windows/home files, disabled Windows mounts/interop, per-task network checks, and Chromium sandbox all reported ready.
-- Backend Ruff lint/format: passed. Backend suite: **167 passed, 2 skipped**. The skipped tests are the unrelated Gmail PostgreSQL concurrency tests because `ASTER_TEST_POSTGRES_URL` is not exported in this verification process; no test database was touched.
+- Backend Ruff lint/format: passed. Backend suite: **172 passed, 2 skipped**. The skipped tests are the unrelated Gmail PostgreSQL concurrency tests because `ASTER_TEST_POSTGRES_URL` is not exported in this verification process; no test database was touched.
 - Flutter formatting and static analysis: passed. Flutter suite: **25 passed**. Production Web build: passed with local public Supabase client configuration loaded into an ignored temporary build-define file; its contents were not printed or committed.
 - The FastAPI health endpoint returned `ok` with Gemini mode `live`. The production Web build returned HTTP 200, and the configured Flutter origin passed a CORS preflight. The backend reported `public_browser: disabled`; no authenticated command or public website was used.
 - Windows ARM64 Flutter desktop and Android builds were outside this web-first check. Previous requirements and environment blockers remain in [cross-platform status](CROSS_PLATFORM.md).
 
-## Pre-authorization firewall review (16 December 2026)
+## Firewall policy review (16 December 2026)
 
 - Read-only WSL checks found one installed distro, Ubuntu on WSL2, and returned `aarch64`. Its dedicated runtime reports Python 3.14.4 and Playwright 1.66.0. The prior systemd worker isolation preflight remains the source for Chromium sandbox and namespace results.
 - Microsoft documents Hyper-V firewall settings as scoped by VM creator ID. The WSL creator ID is shared by WSL distributions, so Windows exposes no per-distro scope for this policy. See [Microsoft's Hyper-V firewall documentation](https://learn.microsoft.com/windows/security/operating-system-security/network-security/windows-firewall/hyper-v-firewall).
-- Review found that the earlier script disabled host-policy merging and could remove reserved-name rules without proving ownership. The revised script preserves host-policy merging, refuses if it is already disabled, lists WSL distros, requires typing `APPLY`, rejects unreviewed inbound/outbound allow rules, validates reserved rules, and records rule ownership plus the exact adapter scope in a versioned backup. Rollback verifies rule ownership and restored settings before deleting the backup.
+- Review found that the earlier script disabled host-policy merging and could remove reserved-name rules without proving ownership. The revised script preserves host-policy merging, refuses if it is already disabled, lists WSL distros, requires typing `APPLY`, validates standard WSL Core inbound rules, rejects other unreviewed inbound/outbound allow rules, and records rule ownership plus the exact adapter scope in a versioned backup. Rollback verifies rule ownership and restored settings before deleting the backup.
 - The script parses successfully in PowerShell. Backend Ruff checks and the complete backend suite passed, with two PostgreSQL-only Gmail concurrency tests skipped because the separate test database URL was not exported. Flutter formatting and analysis passed, all 25 Flutter tests passed, and the production Web build succeeded.
 - No firewall change has been applied. The live Hyper-V configuration and rollback have not been exercised. Ordinary Windows network interfaces and firewall defaults are outside the script's scope. WSL networking and host-to-WSL localhost forwarding are affected by design, so WSL-dependent tools may need adjustment.
+
+## Authorized policy check (16 December 2026)
+
+- The active Hyper-V firewall is enabled, but its default outbound action is still `Allow`; guest-host loopback is still enabled. Neither Aster gateway rule nor the Aster rollback backup exists. Public browsing remains disabled.
+- The intended policy did not take effect. The earlier preflight would reject the four enabled inbound rules because it did not recognize the standard `WslCore` rules for ICMPv4, ICMPv6, and IPv4/IPv6 mDNS. The revised script validates and preserves exactly those signatures while continuing to reject any unreviewed inbound allow rule.
+- The revised PowerShell script and generated FastAPI preflight parse successfully. A live read-only classifier accepted the four WSL Core rules and rejected a modified signature. The revised firewall-specific tests and full backend suite passed. The Windows policy has not been applied, and no public-site request has been made.
 
 ## Files
 

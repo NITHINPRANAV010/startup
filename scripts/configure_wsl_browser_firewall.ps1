@@ -71,6 +71,35 @@ function Test-AsterHostRule {
     $interfaces.Count -eq 1 -and $interfaces[0] -eq $Adapter.Alias)
 }
 
+function Test-WslCoreInboundRule {
+  param($Rule)
+  if ($null -eq $Rule) { return $false }
+  $guid = $creatorId.Trim('{}').ToLowerInvariant()
+  $signatures = @(
+    [pscustomobject]@{ Id = 'ICMPv4'; Display = 'WslCore Inbound ICMPv4 Default Allow Rule'; Protocol = 'ICMPv4'; LocalPorts = @('3', '11'); LocalAddress = 'Any' },
+    [pscustomobject]@{ Id = 'ICMPv6'; Display = 'WslCore Inbound ICMPv6 Default Allow Rule'; Protocol = 'ICMPv6'; LocalPorts = @('1', '3', '135', '136'); LocalAddress = 'Any' },
+    [pscustomobject]@{ Id = 'mDNS-IPv4'; Display = 'WslCore Inbound IPv4 mDNS Default Allow Rule'; Protocol = 'UDP'; LocalPorts = @('5353'); LocalAddress = '224.0.0.251' },
+    [pscustomobject]@{ Id = 'mDNS-IPv6'; Display = 'WslCore Inbound IPv6 mDNS Default Allow Rule'; Protocol = 'UDP'; LocalPorts = @('5353'); LocalAddress = 'ff02::fb' }
+  )
+  foreach ($signature in $signatures) {
+    $expectedName = "WslCore-Allow-Inbound-$($signature.Id)-1-$guid"
+    if ($Rule.Name -ne $expectedName) { continue }
+    $localPorts = @($Rule.LocalPorts | ForEach-Object { "$($_)" } | Sort-Object)
+    $expectedPorts = @($signature.LocalPorts | Sort-Object)
+    $localAddresses = @($Rule.LocalAddresses | ForEach-Object { "$($_)" })
+    $remotePorts = @($Rule.RemotePorts | ForEach-Object { "$($_)" })
+    $remoteAddresses = @($Rule.RemoteAddresses | ForEach-Object { "$($_)" })
+    return ($Rule.DisplayName -eq $signature.Display -and $Rule.Enabled -eq 'True' -and
+      $Rule.Direction -eq 'Inbound' -and $Rule.Action -eq 'Allow' -and
+      $Rule.Protocol -eq $signature.Protocol -and $Rule.Profiles -eq 'Any' -and
+      ($localPorts -join ',') -eq ($expectedPorts -join ',') -and
+      $localAddresses.Count -eq 1 -and $localAddresses[0] -eq $signature.LocalAddress -and
+      $remotePorts.Count -eq 1 -and $remotePorts[0] -eq 'Any' -and
+      $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq 'Any')
+  }
+  return $false
+}
+
 if ($Rollback) {
   if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
     throw 'No Aster firewall backup exists. No settings were changed.'
@@ -154,12 +183,16 @@ $unrelatedOutboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
 if ($unrelatedOutboundAllows.Count -gt 0) {
   throw 'An unrelated WSL outbound allow rule exists. Review it before applying the Aster egress policy. No firewall policy was changed.'
 }
-$unrelatedInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+$unreviewedInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
   Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and
-    $_.Action -eq 'Allow' -and $_.Name -ne $hyperVRuleName })
-if ($unrelatedInboundAllows.Count -gt 0) {
-  throw 'An unrelated WSL inbound allow rule exists. Review it before applying the Aster isolation policy. No firewall policy was changed.'
+    $_.Action -eq 'Allow' -and -not (Test-WslCoreInboundRule $_) })
+if ($unreviewedInboundAllows.Count -gt 0) {
+  throw 'An unreviewed WSL inbound allow rule exists. Review it before applying the Aster isolation policy. No firewall policy was changed.'
 }
+$preservedWslCoreRules = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+  Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and
+    $_.Action -eq 'Allow' -and (Test-WslCoreInboundRule $_) })
+Write-Output "Preserving $($preservedWslCoreRules.Count) exact WSL Core ICMP/mDNS rules; all other inbound allows are rejected."
 $adapter = Get-WslAdapter
 $oldHyperRule = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName })
 $oldHostRule = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue)

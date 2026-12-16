@@ -117,9 +117,60 @@ $hyperRule = Get-NetFirewallHyperVRule -VMCreatorId $creator |
 $otherOutboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creator |
   Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Outbound' -and
     $_.Action -eq 'Allow' -and $_.Name -ne 'AsterBrowserProxyOnly' }})
-$otherInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creator |
+function Test-WslCoreInboundRule($rule) {{
+  if ($null -eq $rule) {{ return $false }}
+  $guid = $creator.Trim('{{}}').ToLowerInvariant()
+  $signatures = @(
+    [pscustomobject]@{{
+      Id='ICMPv4'
+      Display='WslCore Inbound ICMPv4 Default Allow Rule'
+      Protocol='ICMPv4'
+      Ports=@('3','11')
+      Address='Any'
+    }},
+    [pscustomobject]@{{
+      Id='ICMPv6'
+      Display='WslCore Inbound ICMPv6 Default Allow Rule'
+      Protocol='ICMPv6'
+      Ports=@('1','3','135','136')
+      Address='Any'
+    }},
+    [pscustomobject]@{{
+      Id='mDNS-IPv4'
+      Display='WslCore Inbound IPv4 mDNS Default Allow Rule'
+      Protocol='UDP'
+      Ports=@('5353')
+      Address='224.0.0.251'
+    }},
+    [pscustomobject]@{{
+      Id='mDNS-IPv6'
+      Display='WslCore Inbound IPv6 mDNS Default Allow Rule'
+      Protocol='UDP'
+      Ports=@('5353')
+      Address='ff02::fb'
+    }}
+  )
+  foreach ($signature in $signatures) {{
+    $expectedName = "WslCore-Allow-Inbound-$($signature.Id)-1-$guid"
+    if ($rule.Name -ne $expectedName) {{ continue }}
+    $localPorts = @($rule.LocalPorts | ForEach-Object {{ "$($_)" }} | Sort-Object)
+    $expectedPorts = @($signature.Ports | Sort-Object)
+    $localAddresses = @($rule.LocalAddresses | ForEach-Object {{ "$($_)" }})
+    $remotePorts = @($rule.RemotePorts | ForEach-Object {{ "$($_)" }})
+    $remoteAddresses = @($rule.RemoteAddresses | ForEach-Object {{ "$($_)" }})
+    return ($rule.DisplayName -eq $signature.Display -and $rule.Enabled -eq 'True' -and
+      $rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Allow' -and
+      $rule.Protocol -eq $signature.Protocol -and $rule.Profiles -eq 'Any' -and
+      ($localPorts -join ',') -eq ($expectedPorts -join ',') -and
+      $localAddresses.Count -eq 1 -and $localAddresses[0] -eq $signature.Address -and
+      $remotePorts.Count -eq 1 -and $remotePorts[0] -eq 'Any' -and
+      $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq 'Any')
+  }}
+  return $false
+}}
+$unreviewedInboundAllows = @(Get-NetFirewallHyperVRule -VMCreatorId $creator |
   Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and
-    $_.Action -eq 'Allow' -and $_.Name -ne 'AsterBrowserProxyOnly' }})
+    $_.Action -eq 'Allow' -and -not (Test-WslCoreInboundRule $_) }})
 $hostRule = Get-NetFirewallRule -PolicyStore ActiveStore `
   -Name 'AsterBrowserEgressGateway' -ErrorAction SilentlyContinue
 $hyperRuleOk = $false
@@ -156,7 +207,7 @@ if ($null -ne $hostRule) {{
   inbound_blocked=($setting.DefaultInboundAction -eq 'Block')
   host_policy_merge_enabled=($setting.AllowHostPolicyMerge -eq $true)
   no_other_outbound_allow=($otherOutboundAllows.Count -eq 0)
-  no_other_inbound_allow=($otherInboundAllows.Count -eq 0)
+  no_unreviewed_inbound_allow=($unreviewedInboundAllows.Count -eq 0)
   loopback_disabled=(-not $setting.LoopbackEnabled)
   outbound_proxy_rule=$hyperRuleOk
   inbound_proxy_rule=$hostRuleOk
@@ -170,7 +221,7 @@ if ($null -ne $hostRule) {{
         and value.get("inbound_blocked") is True
         and value.get("host_policy_merge_enabled") is True
         and value.get("no_other_outbound_allow") is True
-        and value.get("no_other_inbound_allow") is True
+        and value.get("no_unreviewed_inbound_allow") is True
         and value.get("loopback_disabled") is True
         and value.get("outbound_proxy_rule") is True
         and value.get("inbound_proxy_rule") is True
