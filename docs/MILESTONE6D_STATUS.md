@@ -1,6 +1,6 @@
 # Milestone 6D — Seamless Handoff
 
-Status: implementation and automated verification are complete. Final manual acceptance in Aster is pending. Milestone 6C is complete; 6D remains restricted to the synthetic Aster Cinema fixture.
+Status: implementation and automated handoff verification are complete. The user has manually inspected the interface. Full in-app sign-in/resume acceptance remains pending. Milestone 6C is complete; 6D remains restricted to the synthetic Aster Cinema fixture.
 
 ## Implemented
 
@@ -18,7 +18,7 @@ Status: implementation and automated verification are complete. Final manual acc
 
 - Backend tests cover private-page observation suppression, intervention detection, wrong synthetic password and retry, task continuation, cancellation during takeover, takeover expiry cleanup, encrypted opt-in save, expired saved-state cleanup, explicit-only reuse, cross-user session isolation, event-sequence races across independent database sessions, approval changes, and the complete synthetic booking workflow.
 - Flutter tests cover intervention messaging and the takeover control. Static analysis and the production Web build are included in the milestone verification record.
-- Final checks: all 125 backend tests passed; Ruff lint and format checks passed; all 25 Flutter tests passed; Dart format check and Flutter analysis passed; the production Web release build completed.
+- Final checks: 125 backend tests were collected, with 123 passing and 2 optional PostgreSQL-only tests skipped in this run; Ruff lint and format checks passed; all 25 Flutter tests passed; Dart format check and Flutter analysis passed; the production Web release build completed. The isolated PostgreSQL concurrency tests were verified separately during the previous run.
 - The local application was restarted from this checkout. FastAPI health reported Gemini in live mode, the Web page returned HTTP 200, CORS returned the configured local origin, and unauthenticated task listing returned 401. The existing application database reports PostgreSQL, migration `0008_browser_takeover`, TLS encryption, and forced RLS on saved browser sessions.
 - No real booking, payment, or Gmail send was performed during verification. The movie confirmation is only the synthetic fixture result. The final in-app 6D handoff test remains pending user acceptance.
 - The fixture accepts only the synthetic credentials below. They are not Google, Supabase, or any real website account:

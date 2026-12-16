@@ -52,7 +52,7 @@ Keep work milestone-based and verify each milestone before expanding scope.
 
 ## Milestone 6 — active; controlled-site scope only
 
-6. **Autonomous Browser Use:** 6A research, 6B live workspace, and 6C synthetic movie booking are verified; 6D seamless human handoff is implemented and automatically verified, with the user's final manual acceptance pending. External websites and real consequential actions remain gated.
+6. **Autonomous Browser Use:** 6A research, 6B live workspace, and 6C synthetic movie booking are verified. 6D handoff tests pass and the user has inspected its interface, while full in-app sign-in/resume acceptance remains pending. 6E public-site browsing is blocked until OS-enforced browser egress isolation is available. External websites and real consequential actions remain gated.
 7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight. **Show It Once:** with explicit consent, convert a demonstration into editable semantic steps that adapt to current application state; never treat recorded coordinates as the workflow.
 8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes. **Show It Once** workflows can be scheduled only with user review and bounded approval. **Remember My Rules, Not My Clicks:** offer user-inspectable, editable, and deletable recurring constraints separately from task-specific instructions.
 9. **Real-time voice assistant:** cross-platform voice interaction with explicit microphone permissions.
