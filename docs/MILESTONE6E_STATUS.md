@@ -1,6 +1,6 @@
 # Milestone 6E — Isolated public read-only browsing
 
-**Status: implementation and Linux isolation preflight pass. Public website access is still disabled pending Windows administrator authorization and live end-to-end acceptance.** The existing controlled fixture remains available under its separate development setting.
+**Status: the WSL isolation checks and applied Windows policy have now passed read-only verification. Public website access remains disabled because the normal FastAPI process cannot read the protected Windows firewall CIM provider, so it cannot independently revalidate the policy at runtime.** The existing controlled fixture remains available under its separate development setting.
 
 ## Environment verified
 
@@ -18,33 +18,29 @@
 - Pause, resume and cancellation are wired to the supervised WSL unit. Cancellation stops the worker process group. These controls have unit/API coverage, but live public navigation and interruption remain pending the firewall gate.
 - Page content and screenshots are untrusted. Results require an exact source quote from the currently observed page. Real Gmail sending remains disabled. Calendar and the synthetic movie-booking flow are unchanged.
 
-## Host firewall gate not yet applied
+## Firewall inspection and validator correction
 
-The prepared host policy has **not** been applied. The current WSL inventory contains one distribution, Ubuntu on WSL2. Hyper-V firewall settings are scoped by WSL's shared VM creator ID, so this policy necessarily affects every WSL2 distribution under that ID, including distributions added later. It does not change Windows Firewall defaults or Windows network adapters. The single Windows inbound exception is restricted to the WSL virtual adapter, its current local address, the WSL subnet, and TCP port `31337`. Windows browsing and applications using their normal Windows network interfaces remain outside the rule scope. WSL outbound networking is blocked except for the gateway, and guest-host localhost access is disabled. WSL-dependent tools that rely on localhost forwarding or guest internet access may therefore be affected.
+The administrator-approved policy is already active. Read-only inspection found one WSL2 distribution, Ubuntu. Hyper-V policy is enabled with inbound and outbound defaults set to `Block`, guest-host loopback disabled, and host-policy merging enabled. The Aster Hyper-V exception allows only outbound TCP to `172.18.16.1:31337`. The Aster Windows inbound rule allows TCP local port `31337` only on `vEthernet (WSL (Hyper-V firewall))`, local address `172.18.16.1`, remote subnet `172.18.16.0/20`, with edge traversal blocked. Four exact WSL Core ICMP/mDNS inbound rules remain present. Unrelated ScreenXpert, MyASUS, ASUS GlideX and StoryCube rules were inspected and left untouched.
 
-The reviewed script preserves the existing Windows host-policy merge setting and refuses to continue if that setting is already disabled. It refuses unrelated enabled WSL outbound allows and unreviewed inbound allows. It recognizes only the four exact WSL Core ICMP and multicast-DNS inbound rules, validates their names, protocols, ports, and address scope, and preserves them. Before changing anything, it prints the WSL distribution inventory and requires the administrator to type `APPLY`. Its versioned backup records the original Hyper-V settings and which Aster rules the script owns. Rollback removes only those recorded rules and restores the saved settings. The script has not been run successfully, so rollback has been syntax- and code-reviewed but not exercised against the live firewall.
+Windows reports the host rule's remote subnet as `172.18.16.0/255.255.240.0`, while the saved Aster backup uses CIDR `172.18.16.0/20`. This equivalent notation caused the script's exact validator to reject the rule after `APPLY`. The rule is in the local `PersistentStore`, and Windows reported no rule owner. The version-2 Aster backup records `CreatedHostRule=true` and `CreatedHyperVRule=true`, the exact adapter scope, and the original Hyper-V settings. This is evidence that the prior Aster setup created the existing rules. The policy was not changed by the failed rerun.
 
-The user has authorized this policy. To apply the corrected version, run the following from a normal PowerShell window. It opens an elevated PowerShell process and triggers the Windows UAC prompt. The script then displays the current WSL distributions and asks for `APPLY` before making changes:
+The script and FastAPI preflight now compare canonical IPv4 address/netmask notation without loosening any scope. The rollback decoder also handles the numeric values emitted by the existing backup, and cleanup verifies a rule still matches the exact Aster policy before removing it. No rollback was run and the backup remains intact. A second preflight defect was fixed: the PowerShell firewall provider serializes its `Enabled` enum numerically, so the backend now emits an explicit JSON boolean.
+
+The corrected script can be re-run idempotently from an ordinary PowerShell window using the exact administrator command below. It opens elevated PowerShell, lists the WSL distributions, and asks for `APPLY`. Since the policy is already in the expected state, no new rule should be created and unrelated rules are not changed:
 
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Agentic-ai\scripts\configure_wsl_browser_firewall.ps1'
 ```
 
-Rollback from elevated PowerShell with:
-
-```powershell
-Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Agentic-ai\scripts\configure_wsl_browser_firewall.ps1','-Rollback'
-```
-
-Once applied, restart FastAPI. Keep `ENABLE_PUBLIC_BROWSER=false` until the backend independently verifies every Hyper-V and Windows firewall setting and the WSL preflight. Then enable it in the local ignored `backend/.env`, restart FastAPI and confirm `/health` reports `public_browser: ready` before sending any browser command. Do not place the public browsing flag or credentials in Flutter.
+Do not rerun the script solely to resolve the earlier validator message. The active rules already match the backup scope. Do not roll back, since the saved settings restore WSL outbound `Allow`. Keep `ENABLE_PUBLIC_BROWSER` unset or false. The read-only checks pass when run elevated, including the WSL worker probes, but the normal developer token cannot access the firewall CIM provider and fails to discover the WSL adapter. Running the entire FastAPI application elevated would resolve this immediate query failure but unnecessarily gives the authenticated application administrator privileges. Public browsing must remain disabled until a narrowly scoped privileged read-only verifier is designed, or another least-privilege supported mechanism is established. Do not set the public browsing flag or expose credentials in Flutter.
 
 ## Remaining acceptance work
 
-1. The user has authorized the cross-distribution firewall policy. Apply the corrected script from elevated PowerShell and type `APPLY` after reviewing its current distro list.
-2. Confirm FastAPI's health and Flutter's authenticated request while public browsing is enabled. Verify no browser task starts if any firewall setting or worker check drifts.
-3. Run a live, read-only command on `docs.python.org`. Verify actual navigation/action events and streamed screenshots arrive in Flutter during execution, then verify the returned quote and source link against the observed page.
+1. Resolve least-privilege runtime firewall verification. Do not run the full FastAPI backend as Administrator just to make this check pass.
+2. After the normal backend can independently verify firewall policy and worker health, start FastAPI and Flutter, sign in manually, and verify no browser task starts if a firewall or worker check drifts.
+3. Only then run a live, read-only command on `docs.python.org`. Verify actual navigation/action events and streamed screenshots arrive in Flutter during execution, then verify the returned quote and source link against the observed page.
 4. Verify pause, resume, stop and cancellation during a live operation. Confirm profiles, namespaces, veth links and nftables task tables are removed afterwards.
-5. Complete full backend and Flutter regressions, lint/analysis and production Web build after the firewall is active, then review the final diff and secrets before committing/pushing.
+5. Complete full backend and Flutter regressions, lint/analysis and production Web build after that gate, then review the final diff and secrets before merging the branch.
 
 No public website was opened as part of the current worker health checks. No paid billing, real transaction, Calendar change, or Gmail send was used.
 
@@ -69,6 +65,15 @@ No public website was opened as part of the current worker health checks. No pai
 - The active Hyper-V firewall is enabled, but its default outbound action is still `Allow`; guest-host loopback is still enabled. Neither Aster gateway rule nor the Aster rollback backup exists. Public browsing remains disabled.
 - The intended policy did not take effect. The earlier preflight would reject the four enabled inbound rules because it did not recognize the standard `WslCore` rules for ICMPv4, ICMPv6, and IPv4/IPv6 mDNS. The revised script validates and preserves exactly those signatures while continuing to reject any unreviewed inbound allow rule.
 - The revised PowerShell script and generated FastAPI preflight parse successfully. A live read-only classifier accepted the four WSL Core rules and rejected a modified signature. The revised firewall-specific tests and full backend suite passed. The Windows policy has not been applied, and no public-site request has been made.
+
+## Post-application verification (16 December 2026)
+
+- Elevated read-only inspection confirmed the policy described above, the Aster backup ownership flags, and the unchanged unrelated Windows application rules. No firewall changes were made during this investigation.
+- PowerShell canonicalized the saved WSL subnet from `/20` CIDR to `/255.255.240.0` netmask. The script validator mismatch was corrected. The PowerShell preflight also needed to explicitly serialize the `Enabled` enum as a JSON boolean. Both fixes preserve exact rule validation.
+- The corrected preflight returned `ready` when run elevated. WSL worker health passed all checks for ARM64, worker files, disabled Windows mounts and interop, Chromium sandbox, isolated network namespace, and host file inaccessibility.
+- Connect-only probes from the ordinary WSL network namespace timed out for public IPv4 HTTPS, public TCP DNS, cloud metadata, and the Windows backend port. Public IPv6 had no reachable route. The existing OS-level block therefore remains in effect. No web request or public website navigation occurred.
+- The ordinary FastAPI developer token cannot query `Get-NetIPAddress` or the Hyper-V firewall CIM provider. It consequently returns `wsl_network_unavailable` and cannot independently enforce its runtime firewall gate. The full backend was not started elevated and `ENABLE_PUBLIC_BROWSER` remains unset/false. This is the remaining blocker for the live browser workflow.
+- The preexisting saved Hyper-V settings would restore outbound `Allow` if rollback were run. Do not invoke rollback while public-browser isolation is required. The corrected script now decodes those saved values for future rollback accuracy, but rollback was not exercised.
 
 ## Files
 

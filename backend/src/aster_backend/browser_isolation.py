@@ -106,7 +106,21 @@ if ($null -eq $entry) { exit 4 }
     return WslNetworkInfo(alias, str(host), str(network))
 
 
+def _windows_firewall_network_address(network_cidr: str) -> str | None:
+    """Return the address form emitted by Windows Firewall for an IPv4 subnet."""
+    try:
+        network = ipaddress.ip_network(network_cidr, strict=True)
+    except ValueError:
+        return None
+    if network.version != 4:
+        return None
+    return f"{network.network_address}/{network.netmask}"
+
+
 def verify_windows_firewall(network: WslNetworkInfo) -> bool:
+    windows_network = _windows_firewall_network_address(network.network_cidr)
+    if windows_network is None:
+        return False
     script = rf"""
 $ErrorActionPreference = 'Stop'
 $creator = '{WSL_CREATOR_ID}'
@@ -198,11 +212,11 @@ if ($null -ne $hostRule) {{
     $hostRule.Action -eq 'Allow' -and $portFilter.Protocol -eq 'TCP' -and
     $localPorts.Count -eq 1 -and $localPorts[0] -eq $port -and
     $localAddresses.Count -eq 1 -and $localAddresses[0] -eq '{network.host_ip}' -and
-    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq '{network.network_cidr}' -and
+    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq '{windows_network}' -and
     $interfaces.Count -eq 1 -and $interfaces[0] -eq '{network.adapter_alias}'
 }}
 [pscustomobject]@{{
-  enabled=$setting.Enabled
+  enabled=($setting.Enabled -eq 'True')
   outbound_blocked=($setting.DefaultOutboundAction -eq 'Block')
   inbound_blocked=($setting.DefaultInboundAction -eq 'Block')
   host_policy_merge_enabled=($setting.AllowHostPolicyMerge -eq $true)

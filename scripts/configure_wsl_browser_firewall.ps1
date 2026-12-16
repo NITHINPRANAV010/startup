@@ -32,7 +32,50 @@ function Get-WslAdapter {
     Alias = $entry.InterfaceAlias
     Address = $entry.IPAddress
     Network = $network
+    NetworkFilterAddress = ConvertTo-NetworkFilterAddress $network
   }
+}
+
+function ConvertTo-NetworkFilterAddress {
+  param([string]$NetworkCidr)
+  $parts = $NetworkCidr.Split('/')
+  if ($parts.Count -ne 2) { throw 'Invalid saved WSL network CIDR.' }
+  $address = [System.Net.IPAddress]::Parse($parts[0])
+  if ($address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
+    throw 'The WSL firewall rule requires an IPv4 network.'
+  }
+  $remaining = [int]$parts[1]
+  if ($remaining -lt 0 -or $remaining -gt 32) { throw 'Invalid WSL network prefix.' }
+  $maskBytes = [byte[]]@(0, 0, 0, 0)
+  for ($index = 0; $index -lt 4; $index++) {
+    if ($remaining -ge 8) { $mask = 255 }
+    elseif ($remaining -le 0) { $mask = 0 }
+    else { $mask = (256 - (1 -shl (8 - $remaining))) }
+    $maskBytes[$index] = [byte]$mask
+    $remaining -= 8
+  }
+  $maskAddress = ([System.Net.IPAddress]::new($maskBytes)).ToString()
+  return "$($address.ToString())/$maskAddress"
+}
+
+function ConvertTo-BackupSettingValue {
+  param($Value, [type]$SettingType)
+  $text = [string]$Value
+  if ($SettingType -eq [bool]) {
+    if ($text -in @('1', 'True')) { return 'True' }
+    if ($text -in @('0', 'False')) { return 'False' }
+    throw 'The firewall backup contains an unsupported boolean setting value.'
+  }
+  if (-not $SettingType.IsEnum) {
+    throw 'The firewall setting type is unsupported.'
+  }
+  $number = 0
+  if ([int]::TryParse($text, [ref]$number)) {
+    $enumValue = [enum]::ToObject($SettingType, $number)
+    if ([enum]::IsDefined($SettingType, $enumValue)) { return $enumValue.ToString() }
+  }
+  if ([enum]::IsDefined($SettingType, $text)) { return $text }
+  throw 'The firewall backup contains an unsupported setting value.'
 }
 
 function Test-AsterHyperVRule {
@@ -67,7 +110,7 @@ function Test-AsterHostRule {
     $localPorts.Count -eq 1 -and $localPorts[0] -eq "$AllowedPort" -and
     $remotePorts.Count -eq 1 -and $remotePorts[0] -eq 'Any' -and
     $localAddresses.Count -eq 1 -and $localAddresses[0] -eq $Adapter.Address -and
-    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq $Adapter.Network -and
+    $remoteAddresses.Count -eq 1 -and $remoteAddresses[0] -eq $Adapter.NetworkFilterAddress -and
     $interfaces.Count -eq 1 -and $interfaces[0] -eq $Adapter.Alias)
 }
 
@@ -120,6 +163,7 @@ if ($Rollback) {
     $backupAdapter = [pscustomobject]@{
       Address = [string]$backup.HostAddress
       Network = [string]$backup.HostNetwork
+      NetworkFilterAddress = ConvertTo-NetworkFilterAddress ([string]$backup.HostNetwork)
       Alias = [string]$backup.HostInterface
     }
     if (($hyperRules.Count -gt 0 -and
@@ -145,18 +189,26 @@ if ($Rollback) {
       @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName }).Count -gt 0) {
     throw 'Aster firewall rule removal could not be verified. The backup has been retained.'
   }
+  $currentSettings = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creatorId
+  $booleanType = $currentSettings.Enabled.GetType()
+  $actionType = $currentSettings.DefaultInboundAction.GetType()
+  $restoreEnabled = ConvertTo-BackupSettingValue $backup.Enabled $booleanType
+  $restoreInbound = ConvertTo-BackupSettingValue $backup.DefaultInboundAction $actionType
+  $restoreOutbound = ConvertTo-BackupSettingValue $backup.DefaultOutboundAction $actionType
+  $restoreLoopback = ConvertTo-BackupSettingValue $backup.LoopbackEnabled $booleanType
+  $restoreMerge = ConvertTo-BackupSettingValue $backup.AllowHostPolicyMerge $booleanType
   Set-NetFirewallHyperVVMSetting -Name $creatorId `
-    -Enabled ([string]$backup.Enabled) `
-    -DefaultInboundAction ([string]$backup.DefaultInboundAction) `
-    -DefaultOutboundAction ([string]$backup.DefaultOutboundAction) `
-    -LoopbackEnabled ([string]$backup.LoopbackEnabled) `
-    -AllowHostPolicyMerge ([string]$backup.AllowHostPolicyMerge)
+    -Enabled $restoreEnabled `
+    -DefaultInboundAction $restoreInbound `
+    -DefaultOutboundAction $restoreOutbound `
+    -LoopbackEnabled $restoreLoopback `
+    -AllowHostPolicyMerge $restoreMerge
   $restored = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creatorId
-  if ($restored.Enabled -ne $backup.Enabled -or
-      $restored.DefaultInboundAction -ne $backup.DefaultInboundAction -or
-      $restored.DefaultOutboundAction -ne $backup.DefaultOutboundAction -or
-      $restored.LoopbackEnabled -ne $backup.LoopbackEnabled -or
-      $restored.AllowHostPolicyMerge -ne $backup.AllowHostPolicyMerge) {
+  if ($restored.Enabled.ToString() -ne $restoreEnabled -or
+      $restored.DefaultInboundAction.ToString() -ne $restoreInbound -or
+      $restored.DefaultOutboundAction.ToString() -ne $restoreOutbound -or
+      $restored.LoopbackEnabled.ToString() -ne $restoreLoopback -or
+      $restored.AllowHostPolicyMerge.ToString() -ne $restoreMerge) {
     throw 'Firewall settings did not match the saved backup. The backup has been retained.'
   }
   Remove-Item -LiteralPath $backupPath -Force
@@ -280,32 +332,44 @@ try {
 catch {
   $applyError = $_
   if ($createdHostRule) {
-    Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue |
-      Where-Object { $_.DisplayName -eq 'Aster WSL browser egress gateway' } |
-      Remove-NetFirewallRule -ErrorAction Stop
+    $createdRules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue)
+    if ($createdRules.Count -ne 1 -or -not (Test-AsterHostRule $createdRules[0] $adapter $port)) {
+      throw "Firewall application failed. The host rule changed during application, so it was preserved. The backup remains at $backupPath. Original error: $applyError"
+    }
+    $createdRules | Remove-NetFirewallRule -ErrorAction Stop
   }
   if ($createdHyperRule) {
-    Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
-      Where-Object { $_.Name -eq $hyperVRuleName -and $_.DisplayName -eq 'Aster WSL browser proxy only' } |
-      Remove-NetFirewallHyperVRule -ErrorAction Stop
+    $createdRules = @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId |
+      Where-Object { $_.Name -eq $hyperVRuleName })
+    if ($createdRules.Count -ne 1 -or -not (Test-AsterHyperVRule $createdRules[0] $adapter.Address $port)) {
+      throw "Firewall application failed. The Hyper-V rule changed during application, so it was preserved. The backup remains at $backupPath. Original error: $applyError"
+    }
+    $createdRules | Remove-NetFirewallHyperVRule -ErrorAction Stop
   }
   if (@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $hostRuleName -ErrorAction SilentlyContinue).Count -gt 0 -or
       @(Get-NetFirewallHyperVRule -VMCreatorId $creatorId | Where-Object { $_.Name -eq $hyperVRuleName }).Count -gt 0) {
     throw "Firewall application failed and its new rules could not be removed. The backup remains at $backupPath. Original error: $applyError"
   }
   $backup = Get-Content -LiteralPath $backupPath -Raw | ConvertFrom-Json
+  $booleanType = $settings.Enabled.GetType()
+  $actionType = $settings.DefaultInboundAction.GetType()
+  $restoreEnabled = ConvertTo-BackupSettingValue $backup.Enabled $booleanType
+  $restoreInbound = ConvertTo-BackupSettingValue $backup.DefaultInboundAction $actionType
+  $restoreOutbound = ConvertTo-BackupSettingValue $backup.DefaultOutboundAction $actionType
+  $restoreLoopback = ConvertTo-BackupSettingValue $backup.LoopbackEnabled $booleanType
+  $restoreMerge = ConvertTo-BackupSettingValue $backup.AllowHostPolicyMerge $booleanType
   Set-NetFirewallHyperVVMSetting -Name $creatorId `
-    -Enabled ([string]$backup.Enabled) `
-    -DefaultInboundAction ([string]$backup.DefaultInboundAction) `
-    -DefaultOutboundAction ([string]$backup.DefaultOutboundAction) `
-    -LoopbackEnabled ([string]$backup.LoopbackEnabled) `
-    -AllowHostPolicyMerge ([string]$backup.AllowHostPolicyMerge)
+    -Enabled $restoreEnabled `
+    -DefaultInboundAction $restoreInbound `
+    -DefaultOutboundAction $restoreOutbound `
+    -LoopbackEnabled $restoreLoopback `
+    -AllowHostPolicyMerge $restoreMerge
   $restored = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $creatorId
-  if ($restored.Enabled -ne $backup.Enabled -or
-      $restored.DefaultInboundAction -ne $backup.DefaultInboundAction -or
-      $restored.DefaultOutboundAction -ne $backup.DefaultOutboundAction -or
-      $restored.LoopbackEnabled -ne $backup.LoopbackEnabled -or
-      $restored.AllowHostPolicyMerge -ne $backup.AllowHostPolicyMerge) {
+  if ($restored.Enabled.ToString() -ne $restoreEnabled -or
+      $restored.DefaultInboundAction.ToString() -ne $restoreInbound -or
+      $restored.DefaultOutboundAction.ToString() -ne $restoreOutbound -or
+      $restored.LoopbackEnabled.ToString() -ne $restoreLoopback -or
+      $restored.AllowHostPolicyMerge.ToString() -ne $restoreMerge) {
     throw "Firewall application failed and restoration could not be verified. The backup remains at $backupPath. Original error: $applyError"
   }
   if ($backupCreatedByThisRun) { Remove-Item -LiteralPath $backupPath -Force }
