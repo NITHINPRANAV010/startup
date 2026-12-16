@@ -36,6 +36,18 @@ See [Milestone 4A setup](../docs/MILESTONE4A_SETUP.md) for Gemini/Supabase confi
 
 The WebSocket endpoint uses a short-lived ticket obtained over authenticated REST, then streams persisted events followed by live events. If the process restarts during execution, interrupted tasks are marked unknown/failed and are not automatically retried.
 
+## Public read-only browser worker (Milestone 6E)
+
+The optional public browser runs in a dedicated ARM64 Ubuntu WSL2 environment. FastAPI and Flutter remain on Windows. Keep `ENABLE_PUBLIC_BROWSER=false` until both the WSL worker health check and the Windows Hyper-V firewall check pass. The worker only permits HTTPS GET/HEAD navigation on reviewed `docs.python.org` versioned paths. It uses a new isolated namespace and profile for each task; it cannot reach Windows localhost, private networks, metadata endpoints or DNS directly. The backend gateway validates DNS answers, pins a public address, and revalidates each destination and redirect.
+
+Install/update only the root-owned Linux worker files from a PowerShell window:
+
+```powershell
+& 'C:\Agentic-ai\scripts\install_wsl_browser_worker.ps1'
+```
+
+This does not edit Windows firewall policy. Public browsing remains disabled until an administrator reviews and runs `scripts/configure_wsl_browser_firewall.ps1`. That policy affects all WSL distributions using the WSL VM creator and blocks their outbound network except the single gateway rule. Review [Milestone 6E status](../docs/MILESTONE6E_STATUS.md) for the exact UAC command, rollback command, and remaining acceptance checks. Do not enable the public browser flag before backend `/health` reports `ready`.
+
 ## Controlled browser workspace
 
 Milestone 6A/6B uses a fresh Playwright Chromium context and serves only the synthetic pages in `tests/browser_fixture`. For local development, set `ENABLE_CONTROLLED_BROWSER=true` and `PLAYWRIGHT_BROWSERS_PATH` to `backend/data/playwright-browsers`; keep external destinations and general browsing disabled. The Assistant receives task-owned action and page events over its ticketed WebSocket. Redacted JPEG frames are sent during execution and are kept only in bounded backend memory for up to 15 minutes; PostgreSQL stores frame IDs and activity metadata, not image bytes. The frame route also requires the authenticated task owner. Stop and pause are cooperative: an in-flight Gemini or browser operation must return before the next check. See [Milestone 6B status](../docs/MILESTONE6B_STATUS.md) for scope and limits.

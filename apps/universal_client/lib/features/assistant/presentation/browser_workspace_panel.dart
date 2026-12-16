@@ -56,6 +56,10 @@ class BrowserWorkspacePanel extends StatelessWidget {
     return null;
   }
 
+  bool get _isPublicBrowser =>
+      task.selectedTools.contains('public_browser_research') ||
+      _browserEvents.any((event) => event.data['public_site'] == true);
+
   Uint8List? get _latestImage {
     for (final event in _browserEvents.reversed) {
       if (event.type != 'browser.screenshot_captured') continue;
@@ -68,6 +72,7 @@ class BrowserWorkspacePanel extends StatelessWidget {
   bool get _isBrowserTask =>
       task.browserActive ||
       task.selectedTools.contains('controlled_browser_research') ||
+      task.selectedTools.contains('public_browser_research') ||
       _browserEvents.isNotEmpty;
 
   @override
@@ -135,7 +140,7 @@ class BrowserWorkspacePanel extends StatelessWidget {
         Expanded(child: _preview(context)),
       const SizedBox(height: 8),
       Text(
-        'Controlled test site · private fields masked · preview expires after 15 minutes',
+        '${_isPublicBrowser ? 'Permitted public website · read-only' : 'Controlled test site'} · private fields masked · preview expires after 15 minutes',
         style: Theme.of(context).textTheme.labelSmall
             ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
@@ -168,6 +173,8 @@ class BrowserWorkspacePanel extends StatelessWidget {
         ? 'You control it'
         : task.browserControlMode == 'resume_requested'
         ? 'Resuming'
+        : task.browserControlMode == 'pause_requested'
+        ? 'Pausing'
         : task.browserPaused
         ? 'Paused'
         : active
@@ -195,7 +202,10 @@ class BrowserWorkspacePanel extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                latest?.data['title'] as String? ?? 'Controlled browser',
+                latest?.data['title'] as String? ??
+                    (_isPublicBrowser
+                        ? 'Public browser'
+                        : 'Controlled browser'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(
@@ -537,6 +547,12 @@ class BrowserWorkspacePanel extends StatelessWidget {
         child: Chip(label: Text('Returning control to Aster…')),
       );
     }
+    if (task.browserControlMode == 'pause_requested') {
+      return const Align(
+        alignment: Alignment.centerRight,
+        child: Chip(label: Text('Pausing after current browser step…')),
+      );
+    }
     return Wrap(
       alignment: WrapAlignment.end,
       spacing: 8,
@@ -639,6 +655,8 @@ class BrowserWorkspacePanel extends StatelessWidget {
   String get _locationLabel {
     final latest = _latestPage;
     final path = latest?.data['path'] as String?;
+    final url = latest?.data['url'] as String?;
+    if (_isPublicBrowser && url != null) return url;
     return path == null ? 'Controlled test website' : '$_originLabel$path';
   }
 
@@ -651,6 +669,10 @@ class BrowserWorkspacePanel extends StatelessWidget {
       'browser.session_started' => (
         Icons.play_circle_outline_rounded,
         'Browser session started',
+      ),
+      'browser.navigation_started' => (
+        Icons.language_rounded,
+        'Opening permitted public page',
       ),
       'browser.page_observed' => (
         Icons.language_rounded,
@@ -670,6 +692,18 @@ class BrowserWorkspacePanel extends StatelessWidget {
       ),
       'browser.paused' => (Icons.pause_circle_outline_rounded, 'Paused'),
       'browser.resumed' => (Icons.play_arrow_rounded, 'Resumed'),
+      'browser.pause_requested' => (
+        Icons.pause_circle_outline_rounded,
+        'Pausing after current browser step',
+      ),
+      'browser.resume_requested' => (
+        Icons.play_arrow_rounded,
+        'Resume requested',
+      ),
+      'browser.result_verified' => (
+        Icons.verified_outlined,
+        'Page evidence verified',
+      ),
       'browser.stop_requested' => (
         Icons.stop_circle_outlined,
         'Stopping after current step',

@@ -33,9 +33,9 @@ Build a universal, action-oriented personal assistant. Users give a goal; the sy
 
 - Milestones 6A and 6B are complete and user-accepted. Milestone 6C's controlled movie workflow is verified end to end, including persisted reservation, exact approval, simulated checkout and independent fixture confirmation.
 - Milestone 6D handoff and resume acceptance tests pass, and the user has manually inspected its interface. The full in-app sign-in/resume workflow has not yet been confirmed by the user.
-- Milestone 6E is blocked before public-site access because this development machine has no installed WSL distribution, Docker, or Windows Sandbox, and the current session cannot install host network controls. Keep browsing restricted to the synthetic fixture until an OS-enforced browser egress boundary is available.
+- Milestone 6E now has an ARM64 Ubuntu WSL2 worker and systemd/namespace-enforced per-task isolation. Its worker health checks pass, including the Chromium sandbox and IPv4/IPv6 egress probes. Public-site access remains fail-closed until the user authorizes the prepared Windows Hyper-V Firewall policy and the authenticated real-site workflow is verified. Do not set `ENABLE_PUBLIC_BROWSER=true` before that gate passes.
 - Public browser observations are suppressed during private takeover. The owner-only private frame is temporary and not persisted. Pause/stop controls take effect at operation checkpoints.
-- Movie checkout is simulation-only and never contacts a cinema or payment provider. Keep real external-site browser actions disabled until separately reviewed and authorized.
+- Movie checkout is simulation-only and never contacts a cinema or payment provider. The public browser worker is read-only and limited to reviewed Python documentation paths. Keep public access disabled until the OS-level firewall check passes. Real external-site writes remain unavailable.
 
 ## Product roadmap priorities
 

@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from aster_backend.agent import AgentModel, build_agent_model
 from aster_backend.api import router
+from aster_backend.browser_isolation import prepare_public_browser
 from aster_backend.browser_workspace import BrowserScreenshotStore, BrowserTakeoverStore
 from aster_backend.config import Settings, get_settings
 from aster_backend.db import create_database_engine, run_migrations
@@ -24,6 +25,7 @@ from aster_backend.models import (
     utc_now,
 )
 from aster_backend.orchestrator import append_event
+from aster_backend.public_browser import PublicBrowserSessions
 from aster_backend.tools import build_tool_registry
 
 logger = logging.getLogger(__name__)
@@ -116,6 +118,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        public_browser_proxy = None
         if settings.llm_provider == "gemini" and engine.dialect.name != "postgresql":
             raise RuntimeError(
                 "Live Gemini mode requires PostgreSQL; SQLite is limited to mock/test mode"
@@ -131,6 +134,21 @@ def create_app(
                 raise RuntimeError(
                     "Gemini model validation failed; check GEMINI_API_KEY and GEMINI_MODEL"
                 ) from None
+        preflight = await asyncio.to_thread(
+            prepare_public_browser,
+            app_env=settings.app_env,
+            enabled=settings.enable_public_browser,
+            distro=settings.public_browser_wsl_distro,
+        )
+        app.state.public_browser_status = preflight.status
+        if preflight.proxy is not None:
+            try:
+                await preflight.proxy.start()
+                public_browser_proxy = preflight.proxy
+                app.state.public_browser_status = "ready"
+            except OSError:
+                app.state.public_browser_status = "egress_gateway_unavailable"
+                logger.warning("public browser gateway failed to bind")
         with session_factory() as session:
             session.info["is_admin"] = True
             interrupted = session.scalars(
@@ -229,6 +247,8 @@ def create_app(
                 await payload_cleaner
             except asyncio.CancelledError:
                 pass
+            if public_browser_proxy is not None:
+                await public_browser_proxy.close()
             if owns_engine:
                 engine.dispose()
 
@@ -243,6 +263,8 @@ def create_app(
     app.state.agent_model = model
     app.state.browser_screenshots = BrowserScreenshotStore()
     app.state.browser_handoffs = BrowserTakeoverStore()
+    app.state.public_browser_sessions = PublicBrowserSessions()
+    app.state.public_browser_status = "disabled"
     app.state.tool_registry = build_tool_registry()
     app.add_middleware(
         CORSMiddleware,

@@ -46,6 +46,9 @@ class _RecoveringApiClient extends ApiClient {
     calls.add('events');
     return const [];
   }
+
+  @override
+  Future<List<BrowserSavedSession>> getBrowserSavedSessions() async => const [];
 }
 
 void main() {

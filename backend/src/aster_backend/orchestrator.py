@@ -352,6 +352,8 @@ def start_task(
                         raise ValueError("real_calendar_requires_live_planner")
                     if spec.name.startswith("gmail_"):
                         raise ValueError("real_gmail_requires_live_planner")
+                    if spec.name == "public_browser_research":
+                        raise ValueError("real_public_browser_requires_live_planner")
                 if not tool_allowed(actor, spec, settings):
                     raise PermissionError("tool_permission_required")
                 try:
@@ -399,7 +401,7 @@ def start_task(
                     if task.status == "cancelled":
                         return task_snapshot(session, task, settings)
                     if not spec.verifier(arguments, result, ToolContext(actor.user_id, task.id)):
-                        if spec.name == "controlled_browser_research":
+                        if spec.name in {"controlled_browser_research", "public_browser_research"}:
                             browser_status = result.get("status", "unknown")
                             browser_code = (
                                 browser_status
@@ -443,6 +445,23 @@ def start_task(
                             "source_path": result["source_path"],
                             "source_text": result["source_text"],
                             "controlled_test_site": True,
+                        }
+                        append_event(session, task, "task.completed", task.result)
+                        return task_snapshot(session, task, settings)
+                    if spec.name == "public_browser_research":
+                        task.selected_tools = selected_names
+                        task.status = "completed"
+                        task.summary = result["answer"]
+                        task.result = {
+                            "message": result["answer"],
+                            "verified": True,
+                            "simulated": False,
+                            "tool": spec.name,
+                            "source_title": result["source_title"],
+                            "source_url": result["source_url"],
+                            "source_evidence": result["source_evidence"],
+                            "action_count": result["action_count"],
+                            "public_site": True,
                         }
                         append_event(session, task, "task.completed", task.result)
                         return task_snapshot(session, task, settings)
@@ -575,6 +594,7 @@ def start_task(
                 "calendar_slot_unavailable",
                 "real_calendar_requires_live_planner",
                 "real_gmail_requires_live_planner",
+                "real_public_browser_requires_live_planner",
             }
             or str(exc).startswith("browser_")
             or str(exc).startswith("movie_browser_")

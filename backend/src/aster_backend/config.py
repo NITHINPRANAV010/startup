@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     gmail_content_to_gemini_enabled: bool = False
     gmail_send_enabled: bool = False
     enable_controlled_browser: bool = False
+    enable_public_browser: bool = False
+    public_browser_wsl_distro: str = "Ubuntu"
     gmail_synthetic_test_only: bool = True
     gmail_synthetic_test_label: str = "ASTER_SYNTHETIC_TEST"
     gmail_synthetic_test_marker: str = "ASTER_SYNTHETIC_TEST"

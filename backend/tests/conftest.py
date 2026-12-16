@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.engine import URL
 
 from aster_backend.agent import ModelTurn, ProposedToolCall
 from aster_backend.config import Settings
@@ -74,11 +74,13 @@ class CalendarTestModel:
 
 
 @pytest.fixture
-def api():
+def api(tmp_path):
+    # TestClient serves requests from another thread. A shared in-memory
+    # StaticPool connection races with direct test sessions and can produce
+    # nested-transaction errors, so give each test a private file-backed DB.
     engine = create_engine(
-        "sqlite://",
+        URL.create("sqlite", database=str(tmp_path / "test.sqlite3")),
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
     )
     settings = Settings(
         _env_file=None,
@@ -92,6 +94,7 @@ def api():
     app = create_app(settings, database_engine=engine, agent_model=model)
     with TestClient(app) as client:
         yield client, app, model
+    engine.dispose()
 
 
 @pytest.fixture

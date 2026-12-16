@@ -1,6 +1,6 @@
 # Milestone 6: Autonomous Browser Use — proposed plan
 
-Status: 6A–6C are verified. 6D handoff tests pass and its interface has been manually inspected, with full in-app sign-in/resume acceptance pending. 6E public-site access is blocked until OS-enforced browser network isolation is available. Real Gmail sending remains disabled under its existing safety restriction.
+Status: 6A–6C are verified. 6D handoff tests pass and its interface has been manually inspected, with full in-app sign-in/resume acceptance pending. Milestone 6E's ARM64 WSL2 worker, Chromium sandbox and per-task network namespace health checks pass. Public-site access remains fail-closed until the Windows Hyper-V firewall policy is authorized and the live read-only acceptance workflow is verified. Real Gmail sending remains disabled under its existing safety restriction.
 
 ## Goal and boundaries
 
@@ -29,7 +29,7 @@ A user asks Aster to complete a website task. The backend plans, opens an isolat
 4. **Real-site pilot:** with explicit user authorization, test one low-risk workflow on a supported site. Record independent outcome evidence; do not use purchases or payments.
 5. **Hardening:** evaluate adversarial prompt injection, redirects, session isolation, trace redaction, browser crashes, slow sites, accessibility and costs before widening access.
 
-Milestone 6A delivered the authenticated controlled-site read-only slice. Milestone 6B added accessible DOM actions, conditional screenshot understanding, live redacted frames, and cooperative browser controls. Milestone 6C added exact-approval synthetic movie booking. Milestone 6D adds private owner control for authentication and task continuation on the same Playwright page, with explicit opt-in encrypted state for the controlled fixture only. Public-site browsing, real-site browser profiles, uploads/downloads, purchases, and other consequential actions remain unavailable until OS-enforced isolation is verified and separately reviewed. See [Milestone 6E status](MILESTONE6E_STATUS.md).
+Milestone 6A delivered the authenticated controlled-site read-only slice. Milestone 6B added accessible DOM actions, conditional screenshot understanding, live redacted frames, and cooperative browser controls. Milestone 6C added exact-approval synthetic movie booking. Milestone 6D adds private owner control for authentication and task continuation on the same Playwright page, with explicit opt-in encrypted state for the controlled fixture only. Milestone 6E adds a separate Linux worker and constrained HTTPS gateway but remains disabled until the Windows host policy is active and verified. Public-site uploads/downloads, purchases, and other consequential actions remain unavailable. See [Milestone 6E status](MILESTONE6E_STATUS.md).
 
 ## Costs and acceptance
 

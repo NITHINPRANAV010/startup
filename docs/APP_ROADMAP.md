@@ -52,8 +52,8 @@ Keep work milestone-based and verify each milestone before expanding scope.
 
 ## Milestone 6 — active; controlled-site scope only
 
-6. **Autonomous Browser Use:** 6A research, 6B live workspace, and 6C synthetic movie booking are verified. 6D handoff tests pass and the user has inspected its interface, while full in-app sign-in/resume acceptance remains pending. 6E public-site browsing is blocked until OS-enforced browser egress isolation is available. External websites and real consequential actions remain gated.
-7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight. **Show It Once:** with explicit consent, convert a demonstration into editable semantic steps that adapt to current application state; never treat recorded coordinates as the workflow.
+6. **Autonomous Browser Use:** 6A research, 6B live workspace, and 6C synthetic movie booking are verified. 6D handoff tests pass and the user has inspected its interface, while full in-app sign-in/resume acceptance remains pending. 6E has a working ARM64 WSL2 worker and passing isolation preflight. Public-site access remains disabled pending the Windows Hyper-V firewall change and live read-only acceptance. External writes remain gated. See [Milestone 6E status](MILESTONE6E_STATUS.md).
+7. **Computer Use and native applications:** controlled interaction with supported native applications, with platform permissions and user oversight. See the [Milestone 7 plan](MILESTONE7_PLAN.md), which is awaiting approval. **Show It Once:** with explicit consent, convert a demonstration into editable semantic steps that adapt to current application state; never treat recorded coordinates as the workflow.
 8. **Reminders and persistent automation:** durable scheduling, recovery, notifications, and approvals for external writes. **Show It Once** workflows can be scheduled only with user review and bounded approval. **Remember My Rules, Not My Clicks:** offer user-inspectable, editable, and deletable recurring constraints separately from task-specific instructions.
 9. **Real-time voice assistant:** cross-platform voice interaction with explicit microphone permissions.
 10. **Personal memory:** user-controlled storage, retrieval, review, and deletion.
@@ -63,4 +63,4 @@ Keep work milestone-based and verify each milestone before expanding scope.
 
 **Seamless Handoff (6D):** Aster can pause, hand control to the user, then continue the original objective from the current page. Future voice and wearable interfaces may expose “Aster, stop,” “Let me take over,” “Continue where you left off,” “Remember this preference,” and “Do this the same way next time.” These voice commands, preference memory, and demonstration learning are future work; they are not implemented in 6D.
 
-Milestone 5A keeps real Gmail sending disabled pending its separate historical reliability safeguard. Milestone 6A was manually accepted by the user on 15 December 2026. External browsing is not enabled.
+Milestone 5A keeps real Gmail sending disabled pending its separate historical reliability safeguard. Milestone 6A was manually accepted by the user on 15 December 2026. The prepared [Milestone 7 Computer Use plan](MILESTONE7_PLAN.md) is not implementation approval.

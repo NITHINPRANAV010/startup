@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/models/task_models.dart';
 import '../../../core/network/agent_workspace.dart';
@@ -43,6 +44,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
             task != null &&
             (task.browserActive ||
                 task.selectedTools.contains('controlled_browser_research') ||
+                task.selectedTools.contains('public_browser_research') ||
                 (workspace?.events.any(
                       (event) =>
                           event.taskId == task.id &&
@@ -458,6 +460,7 @@ class _TaskWorkflow extends ConsumerWidget {
     final browserTask =
         task.browserActive ||
         task.selectedTools.contains('controlled_browser_research') ||
+        task.selectedTools.contains('public_browser_research') ||
         browserEvents.isNotEmpty;
     final event = task.approval?.action == 'calendar_create_event'
         ? CalendarEventPreview.fromAction(task.approval!.parameters)
@@ -626,6 +629,8 @@ class _TaskWorkflow extends ConsumerWidget {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
+                if (task.result!['public_site'] == true)
+                  _PublicBrowserSource(result: task.result!),
               ],
               if (task.errorCode != null) ...[
                 const SizedBox(height: 10),
@@ -703,6 +708,56 @@ class _TaskWorkflow extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PublicBrowserSource extends StatelessWidget {
+  const _PublicBrowserSource({required this.result});
+
+  final Map<String, Object?> result;
+
+  @override
+  Widget build(BuildContext context) {
+    final source =
+        result['sourceUrl'] as String? ?? result['source_url'] as String?;
+    final title =
+        result['sourceTitle'] as String? ?? result['source_title'] as String?;
+    final evidence =
+        result['sourceEvidence'] as String? ??
+        result['source_evidence'] as String?;
+    final uri = source == null ? null : Uri.tryParse(source);
+    final allowed =
+        uri != null &&
+        uri.scheme == 'https' &&
+        uri.host == 'docs.python.org' &&
+        uri.pathSegments.isNotEmpty &&
+        {
+          '3.11',
+          '3.12',
+          '3.13',
+          '3.14',
+          '3.15',
+        }.contains(uri.pathSegments.first);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null) Text('Source · $title'),
+          if (allowed)
+            TextButton.icon(
+              onPressed: () => launchUrl(uri),
+              icon: const Icon(Icons.open_in_new_rounded, size: 16),
+              label: const Text('Open verified source'),
+            ),
+          if (evidence != null)
+            SelectableText(
+              '“$evidence”',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+        ],
+      ),
     );
   }
 }
