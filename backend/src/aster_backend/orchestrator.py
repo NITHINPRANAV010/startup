@@ -352,6 +352,8 @@ def start_task(
                         raise ValueError("real_calendar_requires_live_planner")
                     if spec.name.startswith("gmail_"):
                         raise ValueError("real_gmail_requires_live_planner")
+                    if spec.name.startswith("computer_"):
+                        raise ValueError("real_computer_requires_live_planner")
                 if not tool_allowed(actor, spec, settings):
                     raise PermissionError("tool_permission_required")
                 try:
@@ -380,7 +382,9 @@ def start_task(
                         arguments, availability, expected_simulated=spec.simulated
                     ):
                         raise ValueError("calendar_slot_unavailable")
-                if spec.risk == "read" and not read_executed:
+                if (
+                    spec.risk == "read" or (spec.risk == "low" and not spec.requires_approval)
+                ) and not read_executed:
                     append_event(
                         session,
                         task,
@@ -563,6 +567,13 @@ def start_task(
         task.error_code = "invalid_tool_parameters"
         append_event(session, task, "task.failed", {"code": task.error_code})
     except ValueError as exc:
+        session.refresh(task)
+        if task.status == "cancelled" or task.cancellation_requested:
+            if task.status != "cancelled":
+                task.status = "cancelled"
+                append_event(session, task, "task.cancelled", {"status": "cancelled"})
+            task.error_code = None
+            return task_snapshot(session, task, settings)
         code = (
             str(exc)
             if str(exc)
@@ -575,10 +586,13 @@ def start_task(
                 "calendar_slot_unavailable",
                 "real_calendar_requires_live_planner",
                 "real_gmail_requires_live_planner",
+                "real_computer_requires_live_planner",
+                "agent_turn_limit",
             }
             or str(exc).startswith("browser_")
             or str(exc).startswith("movie_browser_")
             or str(exc).startswith("movie_booking_")
+            or str(exc).startswith("computer_use_")
             or str(exc) == "movie_duplicate_action_blocked"
             else "invalid_tool_parameters"
         )
@@ -594,7 +608,11 @@ def start_task(
         task.error_code = "calendar_integration_failed"
         append_event(session, task, "task.failed", {"code": task.error_code})
     except Exception as exc:
-        code = str(exc) if str(exc) == "tool_call_limit" else "agent_execution_failed"
+        code = (
+            str(exc)
+            if str(exc) in {"tool_call_limit", "agent_turn_limit"}
+            else "agent_execution_failed"
+        )
         task.status = "failed"
         task.error_code = code
         append_event(session, task, "task.failed", {"code": code})
@@ -990,6 +1008,11 @@ def decide_approval(
             task.status = "outcome_unknown"
         elif isinstance(exc, CalendarProviderError) and str(exc) == "calendar_slot_unavailable":
             task.error_code = "calendar_slot_unavailable"
+        elif str(exc) == "computer_use_outcome_unknown":
+            task.status = "outcome_unknown"
+            task.error_code = "computer_use_outcome_unknown"
+        elif str(exc).startswith("computer_use_"):
+            task.error_code = str(exc)
         else:
             task.error_code = "integration_failed"
         event = "task.outcome_unknown" if task.status == "outcome_unknown" else "task.failed"
@@ -1005,10 +1028,32 @@ def decide_approval(
     verified = bool(spec.verifier(arguments, result, context))
     task.simulated = task.simulated or spec.simulated or result.get("simulated") is True
     if not verified:
-        task.status = "failed"
-        task.error_code = "result_verification_failed"
-        task.result = {"simulated": task.simulated, "verified": False}
-        append_event(session, task, "task.failed", {"code": task.error_code})
+        task.status = "outcome_unknown" if spec.name.startswith("computer_") else "failed"
+        task.error_code = (
+            "computer_use_outcome_unknown"
+            if spec.name.startswith("computer_")
+            else "result_verification_failed"
+        )
+        task.result = {
+            "simulated": task.simulated,
+            "verified": False,
+            **(
+                {
+                    "message": (
+                        "The Notepad update could not be confirmed. Inspect the Aster-opened "
+                        "unsaved document before starting another task. Aster will not retry it."
+                    )
+                }
+                if spec.name.startswith("computer_")
+                else {}
+            ),
+        }
+        append_event(
+            session,
+            task,
+            "task.outcome_unknown" if task.status == "outcome_unknown" else "task.failed",
+            {"code": task.error_code},
+        )
         return task_snapshot(session, task, settings)
     task.result = {
         "verified": True,

@@ -25,6 +25,7 @@ from aster_backend.models import (
 )
 from aster_backend.orchestrator import append_event
 from aster_backend.tools import build_tool_registry
+from aster_backend.windows_computer_use import WindowsNotepadAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -220,15 +221,23 @@ def create_app(
                         "message": "Backend restarted mid-task; no automatic retry was attempted.",
                     },
                 )
-        payload_cleaner = asyncio.create_task(_expired_private_data_cleanup_loop(session_factory))
+        # The periodic worker is unnecessary in isolated tests, where many fixtures use
+        # a single-connection in-memory SQLite engine shared by API and worker threads.
+        payload_cleaner = (
+            asyncio.create_task(_expired_private_data_cleanup_loop(session_factory))
+            if settings.app_env != "test"
+            else None
+        )
         try:
             yield
         finally:
-            payload_cleaner.cancel()
-            try:
-                await payload_cleaner
-            except asyncio.CancelledError:
-                pass
+            if payload_cleaner is not None:
+                payload_cleaner.cancel()
+                try:
+                    await payload_cleaner
+                except asyncio.CancelledError:
+                    pass
+            app.state.computer_use_adapter.deactivate_control()
             if owns_engine:
                 engine.dispose()
 
@@ -243,6 +252,7 @@ def create_app(
     app.state.agent_model = model
     app.state.browser_screenshots = BrowserScreenshotStore()
     app.state.browser_handoffs = BrowserTakeoverStore()
+    app.state.computer_use_adapter = WindowsNotepadAdapter()
     app.state.tool_registry = build_tool_registry()
     app.add_middleware(
         CORSMiddleware,

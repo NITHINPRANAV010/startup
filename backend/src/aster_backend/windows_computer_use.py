@@ -1,0 +1,633 @@
+"""Minimal Windows UI Automation tools for the Milestone 7A Notepad slice."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import os
+import secrets
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field
+
+from aster_backend.tools import ToolContext, ToolInput, ToolSpec
+
+EMERGENCY_STOP_HOTKEY = "Ctrl+Alt+F12"
+
+
+class OpenNotepadInput(ToolInput):
+    application: Literal["notepad"] = "notepad"
+
+
+class ObserveNotepadInput(ToolInput):
+    application: Literal["notepad"] = "notepad"
+    target_id: str = Field(min_length=32, max_length=64)
+    document_id: str = Field(min_length=32, max_length=32)
+
+
+class PrepareNotepadTextInput(ToolInput):
+    application: Literal["notepad"] = "notepad"
+    target_id: str = Field(min_length=32, max_length=64)
+    document_id: str = Field(min_length=32, max_length=32)
+    window_title: str = Field(min_length=1, max_length=160)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class ComputerUseError(ValueError):
+    """Safe, user-displayable local Computer Use failure code."""
+
+
+@dataclass(frozen=True)
+class _NotepadTarget:
+    target_id: str
+    document_id: str
+    user_id: str
+    task_id: str
+    process_id: int
+    window_handle: int
+    window_title: str
+    editor_runtime_id: tuple[int, ...]
+    tab_count: int
+    selected_tab_runtime_id: tuple[int, ...] | None
+    selected_tab_title: str | None
+    expires_at: float
+
+
+class WindowsEmergencyStop:
+    """Local Ctrl+Alt+F12 stop signal that does not depend on an API request."""
+
+    _hotkey_id = 0xA57E
+
+    def __init__(self, on_stop: Callable[[], None] | None = None) -> None:
+        self._on_stop = on_stop
+        self._thread: threading.Thread | None = None
+        self._thread_id: int | None = None
+        self._ready = threading.Event()
+        self._stopped = threading.Event()
+        self._stopped.set()
+        self._error: str | None = None
+        self._guard = threading.Lock()
+
+    @property
+    def is_stopped(self) -> bool:
+        return self._stopped.is_set()
+
+    def activate(self) -> None:
+        if os.name != "nt":
+            raise ComputerUseError("computer_use_windows_only")
+        with self._guard:
+            if self._thread and self._thread.is_alive() and not self.is_stopped:
+                return
+            self._shutdown_listener()
+            self._stopped.clear()
+            self._ready.clear()
+            self._error = None
+            self._thread = threading.Thread(
+                target=self._listen, name="aster-local-emergency-stop", daemon=True
+            )
+            self._thread.start()
+        if not self._ready.wait(3) or self._error:
+            self.deactivate()
+            raise ComputerUseError("computer_use_emergency_stop_unavailable")
+
+    def deactivate(self) -> None:
+        self._stopped.set()
+        with self._guard:
+            self._shutdown_listener()
+
+    def emergency_stop(self) -> None:
+        self._stopped.set()
+        with self._guard:
+            self._shutdown_listener()
+
+    def _shutdown_listener(self) -> None:
+        thread = self._thread
+        thread_id = self._thread_id
+        if thread and thread.is_alive() and thread_id is not None and os.name == "nt":
+            try:
+                ctypes.windll.user32.PostThreadMessageW(thread_id, 0x0012, 0, 0)
+            except Exception:
+                pass
+            if thread is not threading.current_thread():
+                thread.join(timeout=1)
+        self._thread = None
+        self._thread_id = None
+
+    def _listen(self) -> None:
+        if os.name != "nt":
+            self._error = "computer_use_windows_only"
+            self._ready.set()
+            return
+        import ctypes.wintypes as wintypes
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+        class Message(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("message", wintypes.UINT),
+                ("wParam", wintypes.WPARAM),
+                ("lParam", wintypes.LPARAM),
+                ("time", wintypes.DWORD),
+                ("pt", Point),
+            ]
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._thread_id = int(kernel32.GetCurrentThreadId())
+        message = Message()
+        user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
+        modifiers = 0x0002 | 0x0001 | 0x4000  # MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+        if not user32.RegisterHotKey(None, self._hotkey_id, modifiers, 0x7B):  # VK_F12
+            self._error = "computer_use_emergency_stop_unavailable"
+            self._ready.set()
+            return
+        self._ready.set()
+        try:
+            while True:
+                result = user32.GetMessageW(ctypes.byref(message), None, 0, 0)
+                if result <= 0:
+                    break
+                if message.message == 0x0312 and message.wParam == self._hotkey_id:
+                    self._stopped.set()
+                    break
+        finally:
+            user32.UnregisterHotKey(None, self._hotkey_id)
+            self._stopped.set()
+            if self._on_stop is not None:
+                self._on_stop()
+
+
+class WindowsNotepadAdapter:
+    """Operate only on Notepad windows opened and bound by this adapter instance."""
+
+    _action_lock = threading.Lock()
+
+    def __init__(self) -> None:
+        self._targets: dict[str, _NotepadTarget] = {}
+        self._targets_lock = threading.RLock()
+        self.emergency_stop = WindowsEmergencyStop(self._invalidate_targets)
+
+    def _invalidate_targets(self) -> None:
+        with self._targets_lock:
+            self._targets.clear()
+
+    @staticmethod
+    def _is_windows() -> bool:
+        return os.name == "nt"
+
+    def _prune_targets(self) -> None:
+        now = time.monotonic()
+        with self._targets_lock:
+            expired = [
+                target_id for target_id, target in self._targets.items() if target.expires_at <= now
+            ]
+            for target_id in expired:
+                self._targets.pop(target_id, None)
+
+    @property
+    def control_active(self) -> bool:
+        return not self.emergency_stop.is_stopped
+
+    def activate_control(self) -> None:
+        self.emergency_stop.activate()
+
+    def validate_runtime(self) -> None:
+        if not self._is_windows():
+            raise ComputerUseError("computer_use_windows_only")
+        try:
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                raise ComputerUseError("computer_use_administrator_not_allowed")
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_runtime_unavailable") from exc
+        self._desktop()
+
+    def deactivate_control(self) -> None:
+        self.emergency_stop.deactivate()
+        with self._targets_lock:
+            self._targets.clear()
+
+    @staticmethod
+    def _desktop():
+        if os.name != "nt":
+            raise ComputerUseError("computer_use_windows_only")
+        try:
+            from pywinauto import Desktop
+        except ImportError as exc:
+            raise ComputerUseError("computer_use_pywinauto_unavailable") from exc
+        return Desktop(backend="uia")
+
+    @staticmethod
+    def _editor(window):
+        editors = [
+            control
+            for control in window.descendants(control_type="Edit")
+            if control.is_visible() and control.is_enabled()
+        ]
+        if len(editors) != 1:
+            raise ComputerUseError("computer_use_notepad_editor_unavailable")
+        return editors[0]
+
+    @staticmethod
+    def _read_text(editor) -> str:
+        try:
+            value = editor.get_value()
+        except Exception:
+            value = editor.window_text()
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _editor_runtime_id(editor) -> tuple[int, ...]:
+        try:
+            value = editor.element_info.runtime_id
+            result = tuple(int(part) for part in value) if value else ()
+            if not result:
+                raise ValueError("UI Automation returned an empty runtime identity")
+            return result
+        except ValueError as exc:
+            raise ComputerUseError("computer_use_document_identity_unavailable") from exc
+        except Exception as exc:
+            raise ComputerUseError("computer_use_document_identity_unavailable") from exc
+
+    @staticmethod
+    def _tab_snapshot(window) -> tuple[int, tuple[int, ...] | None, str | None]:
+        try:
+            tabs = [tab for tab in window.descendants(control_type="TabItem") if tab.is_visible()]
+            selected = [tab for tab in tabs if tab.is_selected()]
+            if tabs and len(selected) != 1:
+                raise ComputerUseError("computer_use_document_identity_unavailable")
+            if not selected:
+                return len(tabs), None, None
+            tab = selected[0]
+            runtime_id = WindowsNotepadAdapter._editor_runtime_id(tab)
+            return len(tabs), runtime_id, tab.window_text()
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_document_identity_unavailable") from exc
+
+    @staticmethod
+    def _foreground_handle() -> int:
+        if os.name != "nt":
+            return 0
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        return int(user32.GetForegroundWindow() or 0)
+
+    def open_notepad(
+        self,
+        context: ToolContext,
+        authorization_is_active: Callable[[ToolContext], bool],
+    ) -> dict:
+        if not self.control_active:
+            raise ComputerUseError("computer_use_emergency_stopped")
+        if not authorization_is_active(context):
+            raise ComputerUseError("computer_use_session_expired_or_cancelled")
+        if not self._action_lock.acquire(timeout=1):
+            raise ComputerUseError("computer_use_device_busy")
+        try:
+            return self._open_notepad_locked(context, authorization_is_active)
+        finally:
+            self._action_lock.release()
+
+    def _open_notepad_locked(
+        self,
+        context: ToolContext,
+        authorization_is_active: Callable[[ToolContext], bool],
+    ) -> dict:
+        self._prune_targets()
+        with self._targets_lock:
+            if any(
+                target.user_id == context.user_id and target.task_id == context.task_id
+                for target in self._targets.values()
+            ):
+                raise ComputerUseError("computer_use_task_target_exists")
+        try:
+            from pywinauto.application import Application
+        except ImportError as exc:
+            raise ComputerUseError("computer_use_pywinauto_unavailable") from exc
+        executable = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad.exe"
+        if not executable.is_file():
+            raise ComputerUseError("computer_use_notepad_not_found")
+        preexisting_handles = {int(window.handle) for window in self._desktop().windows()}
+        application = Application(backend="uia").start(str(executable))
+        deadline = time.monotonic() + 10
+        candidates = []
+        while time.monotonic() < deadline:
+            if not self.control_active:
+                raise ComputerUseError("computer_use_emergency_stopped")
+            if not authorization_is_active(context):
+                raise ComputerUseError("computer_use_session_expired_or_cancelled")
+            candidates = [
+                window
+                for window in self._desktop().windows()
+                if "notepad" in (window.window_text() or "").casefold()
+                and getattr(window.element_info, "process_id", None) == application.process
+                and int(window.handle) not in preexisting_handles
+            ]
+            if candidates:
+                break
+            time.sleep(0.05)
+        if len(candidates) != 1:
+            raise ComputerUseError("computer_use_new_notepad_window_unavailable")
+        window = candidates[0]
+        try:
+            window.wait("visible enabled", timeout=3)
+            editor = self._editor(window)
+            if self._read_text(editor) != "":
+                raise ComputerUseError("computer_use_notepad_not_blank")
+            tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+            if tab_count > 1:
+                raise ComputerUseError("computer_use_multiple_documents_unsupported")
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_notepad_unavailable") from exc
+
+        if not self.control_active:
+            raise ComputerUseError("computer_use_emergency_stopped")
+        if not authorization_is_active(context):
+            raise ComputerUseError("computer_use_session_expired_or_cancelled")
+        target_id = secrets.token_urlsafe(32)
+        document_id = uuid4().hex
+        title = window.window_text()
+        target = _NotepadTarget(
+            target_id=target_id,
+            document_id=document_id,
+            user_id=context.user_id,
+            task_id=context.task_id,
+            process_id=int(application.process),
+            window_handle=int(window.handle),
+            window_title=title,
+            editor_runtime_id=self._editor_runtime_id(editor),
+            tab_count=tab_count,
+            selected_tab_runtime_id=selected_tab_runtime_id,
+            selected_tab_title=selected_tab_title,
+            expires_at=time.monotonic() + 900,
+        )
+        with self._targets_lock:
+            self._targets[target_id] = target
+        return {
+            "provider": "windows_uia",
+            "application": "Notepad",
+            "target_id": target_id,
+            "document_id": document_id,
+            "window_title": title,
+            "document_blank": True,
+            "launched_by_aster": True,
+            "control_types": ["Edit"],
+            "simulated": False,
+        }
+
+    def _bound_window(self, target_id: str, document_id: str, context: ToolContext):
+        self._prune_targets()
+        with self._targets_lock:
+            target = self._targets.get(target_id)
+        if (
+            target is None
+            or target.user_id != context.user_id
+            or target.task_id != context.task_id
+            or target.document_id != document_id
+            or target.expires_at <= time.monotonic()
+        ):
+            raise ComputerUseError("computer_use_target_expired_or_unowned")
+        windows = [
+            window
+            for window in self._desktop().windows()
+            if int(window.handle) == target.window_handle
+        ]
+        if len(windows) != 1:
+            with self._targets_lock:
+                self._targets.pop(target_id, None)
+            raise ComputerUseError("computer_use_target_changed")
+        window = windows[0]
+        if (
+            int(getattr(window.element_info, "process_id", -1)) != target.process_id
+            or window.window_text() != target.window_title
+            or not window.is_visible()
+            or not window.is_enabled()
+        ):
+            with self._targets_lock:
+                self._targets.pop(target_id, None)
+            raise ComputerUseError("computer_use_target_changed")
+        editor = self._editor(window)
+        tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+        if (
+            self._editor_runtime_id(editor) != target.editor_runtime_id
+            or tab_count != target.tab_count
+            or selected_tab_runtime_id != target.selected_tab_runtime_id
+            or selected_tab_title != target.selected_tab_title
+        ):
+            with self._targets_lock:
+                self._targets.pop(target_id, None)
+            raise ComputerUseError("computer_use_document_changed")
+        return target, window, editor
+
+    def observe_notepad(self, target_id: str, document_id: str, context: ToolContext) -> dict:
+        if not self.control_active:
+            raise ComputerUseError("computer_use_emergency_stopped")
+        target, window, editor = self._bound_window(target_id, document_id, context)
+        text = self._read_text(editor)
+        return {
+            "provider": "windows_uia",
+            "application": "Notepad",
+            "target_id": target.target_id,
+            "document_id": target.document_id,
+            "window_title": target.window_title,
+            "control_types": ["Edit"],
+            "document_blank": text == "",
+            "character_count": len(text),
+            "focused": self._foreground_handle() == int(window.handle),
+            "simulated": False,
+        }
+
+    def prepare_text(
+        self,
+        *,
+        target_id: str,
+        document_id: str,
+        window_title: str,
+        text: str,
+        context: ToolContext,
+        authorization_is_active: Callable[[ToolContext], bool],
+    ) -> dict:
+        if not self._is_windows():
+            raise ComputerUseError("computer_use_windows_only")
+        if not self._action_lock.acquire(timeout=1):
+            raise ComputerUseError("computer_use_device_busy")
+        try:
+            if not self.control_active:
+                raise ComputerUseError("computer_use_emergency_stopped")
+            if not authorization_is_active(context):
+                raise ComputerUseError("computer_use_session_expired_or_cancelled")
+            target, window, editor = self._bound_window(target_id, document_id, context)
+            if window_title != target.window_title:
+                raise ComputerUseError("computer_use_approval_target_changed")
+            if self._read_text(editor) != "":
+                raise ComputerUseError("computer_use_notepad_not_blank")
+            window.set_focus()
+            editor.set_focus()
+            if self._foreground_handle() != target.window_handle or not editor.has_keyboard_focus():
+                raise ComputerUseError("computer_use_target_not_focused")
+            current_target, current_window, current_editor = self._bound_window(
+                target_id, document_id, context
+            )
+            if (
+                current_target != target
+                or int(current_window.handle) != target.window_handle
+                or self._foreground_handle() != target.window_handle
+                or not current_editor.has_keyboard_focus()
+            ):
+                raise ComputerUseError("computer_use_target_not_focused")
+            if self._read_text(current_editor) != "":
+                raise ComputerUseError("computer_use_notepad_not_blank")
+            if not self.control_active or not authorization_is_active(context):
+                raise ComputerUseError("computer_use_stopped_before_input")
+            try:
+                current_editor.set_edit_text(text)
+            except Exception as exc:
+                raise ComputerUseError("computer_use_outcome_unknown") from exc
+            deadline = time.monotonic() + 5
+            observed = ""
+            while time.monotonic() < deadline:
+                observed = self._read_text(current_editor)
+                if observed == text or self.emergency_stop.is_stopped:
+                    break
+                time.sleep(0.05)
+            if observed != text:
+                raise ComputerUseError("computer_use_outcome_unknown")
+            return {
+                "provider": "windows_uia",
+                "application": "Notepad",
+                "target_id": target.target_id,
+                "document_id": target.document_id,
+                "window_title": target.window_title,
+                "character_count": len(observed),
+                "content_sha256": hashlib.sha256(observed.encode("utf-8")).hexdigest(),
+                "verified": observed == text,
+                "saved": False,
+                "emergency_stopped": self.emergency_stop.is_stopped,
+                "simulated": False,
+            }
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_action_failed") from exc
+        finally:
+            self._action_lock.release()
+
+
+def build_windows_computer_tools(
+    adapter: WindowsNotepadAdapter,
+    authorization_is_active: Callable[[ToolContext], bool],
+) -> dict[str, ToolSpec]:
+    def require_session(context: ToolContext) -> None:
+        if adapter.emergency_stop.is_stopped:
+            raise ComputerUseError("computer_use_emergency_stopped")
+        if not authorization_is_active(context):
+            raise ComputerUseError("computer_use_session_expired_or_cancelled")
+
+    def launch(_values: ToolInput, context: ToolContext) -> dict:
+        require_session(context)
+        return adapter.open_notepad(context, authorization_is_active)
+
+    def observe(values: ToolInput, context: ToolContext) -> dict:
+        require_session(context)
+        if not isinstance(values, ObserveNotepadInput):
+            raise ComputerUseError("invalid_tool_parameters")
+        return adapter.observe_notepad(values.target_id, values.document_id, context)
+
+    def prepare(values: ToolInput, context: ToolContext) -> dict:
+        require_session(context)
+        if not isinstance(values, PrepareNotepadTextInput):
+            raise ComputerUseError("invalid_tool_parameters")
+        return adapter.prepare_text(
+            target_id=values.target_id,
+            document_id=values.document_id,
+            window_title=values.window_title,
+            text=values.text,
+            context=context,
+            authorization_is_active=authorization_is_active,
+        )
+
+    return {
+        "computer_open_notepad": ToolSpec(
+            name="computer_open_notepad",
+            description=(
+                "Open a new Notepad window and bind a user-owned, task-specific unsaved document. "
+                "Never select or modify an existing Notepad window."
+            ),
+            input_model=OpenNotepadInput,
+            required_permissions=frozenset({"computer:launch"}),
+            risk="low",
+            requires_approval=False,
+            handler=launch,
+            verifier=lambda _values, result, _context: (
+                result.get("provider") == "windows_uia"
+                and result.get("application") == "Notepad"
+                and bool(result.get("target_id"))
+                and bool(result.get("document_id"))
+                and result.get("launched_by_aster") is True
+                and result.get("document_blank") is True
+            ),
+            timeout_seconds=20,
+            max_attempts=1,
+            simulated=False,
+        ),
+        "computer_observe_notepad": ToolSpec(
+            name="computer_observe_notepad",
+            description=(
+                "Inspect accessibility controls in the exact Notepad window and document opened "
+                "by Aster. Return only the bound title, control types, and blank state, not text."
+            ),
+            input_model=ObserveNotepadInput,
+            required_permissions=frozenset({"computer:observe"}),
+            risk="read",
+            requires_approval=False,
+            handler=observe,
+            verifier=lambda values, result, _context: (
+                isinstance(values, ObserveNotepadInput)
+                and result.get("provider") == "windows_uia"
+                and result.get("application") == "Notepad"
+                and result.get("target_id") == values.target_id
+                and result.get("document_blank") in {True, False}
+            ),
+            timeout_seconds=12,
+            max_attempts=1,
+            simulated=False,
+        ),
+        "computer_prepare_notepad_text": ToolSpec(
+            name="computer_prepare_notepad_text",
+            description=(
+                "Enter exact approved text into the exact bound blank Notepad document, read it "
+                "back, and leave it unsaved. Never switch to another window or document."
+            ),
+            input_model=PrepareNotepadTextInput,
+            required_permissions=frozenset({"computer:type"}),
+            risk="sensitive",
+            requires_approval=True,
+            handler=prepare,
+            verifier=lambda values, result, _context: (
+                isinstance(values, PrepareNotepadTextInput)
+                and result.get("provider") == "windows_uia"
+                and result.get("target_id") == values.target_id
+                and result.get("document_id") == values.document_id
+                and result.get("verified") is True
+                and result.get("saved") is False
+                and result.get("content_sha256")
+                == hashlib.sha256(values.text.encode("utf-8")).hexdigest()
+            ),
+            timeout_seconds=20,
+            max_attempts=1,
+            simulated=False,
+        ),
+    }

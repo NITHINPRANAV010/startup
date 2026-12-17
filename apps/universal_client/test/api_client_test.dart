@@ -119,6 +119,66 @@ void main() {
   });
 
   test(
+    'Windows Computer Use is connected only through explicit Notepad consent',
+    () async {
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              requests.add(options);
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: options,
+                  data: {
+                    'device_id': 'local-windows-device',
+                    'application': 'notepad',
+                    'granted_actions': options.method == 'DELETE'
+                        ? <String>[]
+                        : [
+                            'computer:launch',
+                            'computer:observe',
+                            'computer:type',
+                          ],
+                    'active': options.method != 'DELETE',
+                    'expires_at': '2026-12-17T10:15:00Z',
+                    'emergency_stop_hotkey': 'Ctrl+Alt+F12',
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      final api = ApiClient(dio: dio);
+
+      final status = await api.computerUseSession();
+      final connected = await api.connectComputerUse();
+      final disconnected = await api.disconnectComputerUse();
+
+      expect(status.active, isTrue);
+      expect(status.application, 'notepad');
+      expect(connected.grantedActions, [
+        'computer:launch',
+        'computer:observe',
+        'computer:type',
+      ]);
+      expect(connected.emergencyStopHotkey, 'Ctrl+Alt+F12');
+      expect(disconnected.active, isFalse);
+      expect(requests.map((request) => request.path), [
+        '/api/v1/integrations/computer-use/session',
+        '/api/v1/integrations/computer-use/session',
+        '/api/v1/integrations/computer-use/session',
+      ]);
+      expect(requests[1].data, {
+        'application': 'notepad',
+        'duration_minutes': 15,
+        'confirm_local_control': true,
+      });
+      expect(requests[2].method, 'DELETE');
+    },
+  );
+
+  test(
     'Gmail status, consent, and authorization contracts are typed and trusted',
     () async {
       final requests = <RequestOptions>[];

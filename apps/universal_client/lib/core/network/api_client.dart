@@ -101,6 +101,31 @@ class ApiClient {
     await _dio.post('/api/v1/integrations/gmail/disconnect');
   }
 
+  Future<ComputerUseSession> computerUseSession() async =>
+      ComputerUseSession.fromJson(
+        _object(await _dio.get('/api/v1/integrations/computer-use/session')),
+      );
+
+  Future<ComputerUseSession> connectComputerUse({
+    int durationMinutes = 15,
+  }) async => ComputerUseSession.fromJson(
+    _object(
+      await _dio.post(
+        '/api/v1/integrations/computer-use/session',
+        data: {
+          'application': 'notepad',
+          'duration_minutes': durationMinutes,
+          'confirm_local_control': true,
+        },
+      ),
+    ),
+  );
+
+  Future<ComputerUseSession> disconnectComputerUse() async =>
+      ComputerUseSession.fromJson(
+        _object(await _dio.delete('/api/v1/integrations/computer-use/session')),
+      );
+
   Future<TaskSnapshot> reconcileGmailSend(String taskId) async =>
       TaskSnapshot.fromJson(
         _object(await _dio.post('/api/v1/tasks/$taskId/gmail/reconcile')),
@@ -308,6 +333,37 @@ class GoogleCalendarStatus {
         scopes: (json['granted_scopes'] as List<Object?>? ?? const [])
             .whereType<String>()
             .toList(),
+      );
+}
+
+class ComputerUseSession {
+  const ComputerUseSession({
+    required this.deviceId,
+    required this.application,
+    required this.grantedActions,
+    required this.active,
+    required this.emergencyStopHotkey,
+    this.expiresAt,
+  });
+
+  final String deviceId;
+  final String application;
+  final List<String> grantedActions;
+  final bool active;
+  final String emergencyStopHotkey;
+  final DateTime? expiresAt;
+
+  factory ComputerUseSession.fromJson(Map<String, Object?> json) =>
+      ComputerUseSession(
+        deviceId: json['device_id'] as String? ?? '',
+        application: json['application'] as String? ?? 'notepad',
+        grantedActions: (json['granted_actions'] as List<Object?>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
+        active: json['active'] == true,
+        emergencyStopHotkey:
+            json['emergency_stop_hotkey'] as String? ?? 'Ctrl+Alt+F12',
+        expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
       );
 }
 

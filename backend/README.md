@@ -9,7 +9,7 @@ From the repository root:
 ```powershell
 cd backend
 uv sync --extra dev --python 3.11
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Edit `.env` and replace `DEV_AUTH_TOKEN` with a private local development value. The default provider is `mock`; it is deterministic and does not understand natural language. To enable live planning, configure `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`. Startup validates the selected Gemini model and fails clearly if configuration is invalid; it never falls back to mock. This sends commands to Gemini; tool execution and approvals remain controlled by this API. Do not commit `.env` or provider credentials.
@@ -23,6 +23,10 @@ Start the API from the `backend` directory:
 The health endpoint is `http://localhost:8000/health`; OpenAPI is at `http://localhost:8000/docs`. SQLite data is written under `backend/data/` and ignored by Git. Alembic migrations run at startup. For PostgreSQL, set `DATABASE_URL` to a Supabase session-pooler connection with TLS and migration privileges. Configure `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (legacy `SUPABASE_ANON_KEY` also works) to validate Supabase access tokens; do not use the local development token outside development/test.
 
 For the Flutter Web preview, keep the configured origin in `CORS_ORIGINS`; `.env.example` includes `http://localhost:5217`.
+
+### Windows Computer Use development preview
+
+Milestone 7A is limited to Notepad. Install the optional dependency with `uv sync --extra dev --extra windows-computer-use --python 3.11`. Add `ENABLE_WINDOWS_COMPUTER_USE=true` to the existing `.env` without overwriting Gemini, Supabase, or database settings. Keep `APP_ENV=development` and run the backend as the signed-in user without elevation in the interactive desktop session. The API also refuses an elevated process. Connect from Aster's Integrations page, then use the exact approval card before any text is entered. The emergency stop is **Ctrl+Alt+F12**. It blocks later adapter actions but cannot interrupt a Windows UI Automation call already underway. See [Milestone 7 plan](../docs/MILESTONE7_PLAN.md) for the manual acceptance workflow and scope.
 
 See [Milestone 4A setup](../docs/MILESTONE4A_SETUP.md) for Gemini/Supabase configuration and PostgreSQL RLS details. See [Milestone 5A setup](../docs/MILESTONE5A_SETUP.md) for the separate Gmail OAuth client, synthetic-message gates, approval-bound send flow, and Google policy requirements. Gmail message payloads are encrypted only while approval is pending or an uncertain send is being reconciled, then erased by a bounded cleanup worker.
 

@@ -33,6 +33,16 @@ flutter run -d chrome --web-port=5217 --no-pub `
 
 The Supabase URL and publishable key are public client configuration; never pass a Gemini key or database password to Flutter. For mock-only local testing before Supabase is configured, set `API_AUTH_TOKEN` to the backend's local-only `DEV_AUTH_TOKEN`. That token is accepted only in development/test. For an Android emulator, use `http://10.0.2.2:8000` for the API URL.
 
+## Milestone 7A Windows Notepad preview
+
+On Windows, install the optional backend package with `uv sync --extra dev --extra windows-computer-use`. Add `ENABLE_WINDOWS_COMPUTER_USE=true` to the existing `backend/.env` without replacing other settings. Run FastAPI in a normal, non-elevated interactive session on the same laptop as Flutter. Sign in, open **Integrations**, connect **Windows Computer Use**, and review the local permission dialog. Then submit this exact request in **Assistant**.
+
+> Open Notepad and write a short introduction about Aster. Let me review it.
+
+Aster must display the exact text and target window for approval before entering it. Keep any existing Notepad windows open to verify that Aster uses only its own new window. Do not save the new document. Disconnect to take over, or use **Ctrl+Alt+F12** for the local emergency stop. Aster cannot interrupt a Windows UI Automation call already in progress.
+
+Automated tests do not replace the manual device check. Milestone 7A stays incomplete until you observe the Aster workflow on the actual Windows desktop. See [the detailed Milestone 7 plan](docs/MILESTONE7_PLAN.md).
+
 ## Checks
 
 ```powershell

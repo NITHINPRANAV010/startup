@@ -326,9 +326,7 @@ class ApprovalRequestCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    action == 'movie_booking_confirm'
-                        ? 'Simulated movie booking'
-                        : action.replaceAll('_', ' '),
+                    _approvalTitle(action),
                     style: Theme.of(context).textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
@@ -345,6 +343,8 @@ class ApprovalRequestCard extends StatelessWidget {
                   ? 'SIMULATED'
                   : action == 'gmail_send_email'
                   ? 'REAL GMAIL'
+                  : action.startsWith('computer_')
+                  ? 'WINDOWS UIA'
                   : 'BACKEND ACTION',
             ),
             const SizedBox(width: 7),
@@ -361,6 +361,8 @@ class ApprovalRequestCard extends StatelessWidget {
           _EmailApprovalDetails(parameters: parameters)
         else if (action == 'movie_booking_confirm')
           _MovieBookingApprovalDetails(parameters: parameters)
+        else if (action == 'computer_prepare_notepad_text')
+          _ComputerUseApprovalDetails(parameters: parameters)
         else
           ...parameters.entries.map(
             (entry) => Padding(
@@ -389,7 +391,9 @@ class ApprovalRequestCard extends StatelessWidget {
         ),
         const SizedBox(height: 9),
         Text(
-          'The backend binds approval to these details. A changed or expired action requires a new review.',
+          action.startsWith('computer_')
+              ? 'This approval applies only to the new Notepad window and exact text shown above. Aster will not save the document. If the window or document changes, the action stops safely.'
+              : 'The backend binds approval to these details. A changed or expired action requires a new review.',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
             height: 1.4,
@@ -410,6 +414,8 @@ class ApprovalRequestCard extends StatelessWidget {
                     ? 'Approve simulated action'
                     : action == 'gmail_send_email'
                     ? 'Approve and send email'
+                    : action == 'computer_prepare_notepad_text'
+                    ? 'Approve and type into Notepad'
                     : 'Approve action',
               ),
             ),
@@ -427,6 +433,60 @@ class ApprovalRequestCard extends StatelessWidget {
       ],
     ),
   );
+}
+
+String _approvalTitle(String action) => switch (action) {
+  'movie_booking_confirm' => 'Simulated movie booking',
+  'computer_prepare_notepad_text' => 'Prepare an unsaved Notepad draft',
+  'computer_open_notepad' => 'Open Notepad',
+  'computer_observe_notepad' => 'Inspect Notepad',
+  _ => action.replaceAll('_', ' '),
+};
+
+class _ComputerUseApprovalDetails extends StatelessWidget {
+  const _ComputerUseApprovalDetails({required this.parameters});
+
+  final Map<String, Object?> parameters;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = parameters['window_title'] as String? ?? 'Notepad';
+    final text = parameters['text'] as String? ?? '';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Target window', style: Theme.of(context).textTheme.labelMedium),
+        const SizedBox(height: 3),
+        Text('The new Notepad window Aster opened for this task · $title'),
+        const SizedBox(height: 10),
+        Text(
+          'Exact text to enter',
+          style: Theme.of(context).textTheme.labelMedium,
+        ),
+        const SizedBox(height: 5),
+        Container(
+          width: double.infinity,
+          constraints: const BoxConstraints(maxHeight: 240),
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SingleChildScrollView(
+            child: SelectableText(
+              text,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const StatusPill(
+          label: 'UNSAVED · NO FILE CHANGES',
+          color: AppTokens.forest,
+        ),
+      ],
+    );
+  }
 }
 
 class _MovieBookingApprovalDetails extends StatelessWidget {

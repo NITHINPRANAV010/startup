@@ -116,6 +116,22 @@ class UserPreferenceRecord(Base):
     )
 
 
+class ComputerUseSessionRecord(Base):
+    """One authenticated, expiring control grant for a local development device."""
+
+    __tablename__ = "computer_use_sessions"
+    __table_args__ = (Index("ix_computer_use_sessions_user_expiry", "user_id", "expires_at"),)
+
+    device_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    application_scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    granted_actions: Mapped[list] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class GoogleOAuthStateRecord(Base):
     __tablename__ = "google_oauth_states"
 

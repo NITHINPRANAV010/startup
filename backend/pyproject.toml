@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3,<10", "pytest-cov>=6,<8", "ruff>=0.14,<1", "httpx>=0.28,<1"]
+windows-computer-use = ["pywinauto>=0.6.9,<0.7"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

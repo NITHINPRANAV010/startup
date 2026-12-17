@@ -1,7 +1,6 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -112,7 +111,7 @@ class MovieWorkflowModel:
 
 
 @pytest.fixture
-def movie_api(api, monkeypatch):
+def movie_api(api, monkeypatch, tmp_path):
     _, original_app, _ = api
     monkeypatch.setenv(
         "PLAYWRIGHT_BROWSERS_PATH",
@@ -120,7 +119,7 @@ def movie_api(api, monkeypatch):
     )
     from aster_backend.main import create_app
 
-    database_path = Path(__file__).parents[1] / ".pytest_cache" / f"movie-{uuid4()}.sqlite3"
+    database_path = tmp_path / f"movie-{uuid4()}.sqlite3"
     engine = create_engine(
         f"sqlite:///{database_path.as_posix()}", connect_args={"check_same_thread": False}
     )

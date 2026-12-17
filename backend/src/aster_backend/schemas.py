@@ -149,3 +149,19 @@ class GmailConsentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     access: bool
     ai_processing: bool = False
+
+
+class ComputerUseSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    application: Literal["notepad"] = "notepad"
+    duration_minutes: int = Field(default=15, ge=1, le=15)
+    confirm_local_control: Literal[True]
+
+
+class ComputerUseSessionSnapshot(BaseModel):
+    device_id: str
+    application: Literal["notepad"]
+    granted_actions: list[str]
+    active: bool
+    expires_at: datetime | None = None
+    emergency_stop_hotkey: str

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import ipaddress
 import logging
 import os
 import re
@@ -19,9 +20,11 @@ from fastapi import (
 from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aster_backend.auth import Actor, require_actor
+from aster_backend.config import Settings
 from aster_backend.db import get_session
 from aster_backend.events import broker, event_to_json, next_event
 from aster_backend.gmail import (
@@ -41,6 +44,7 @@ from aster_backend.google_calendar_adapter import GoogleCalendarAdapter
 from aster_backend.models import (
     ApprovalRecord,
     BrowserSavedSessionRecord,
+    ComputerUseSessionRecord,
     GoogleCalendarConnectionRecord,
     GoogleGmailConnectionRecord,
     MovieBookingReservationRecord,
@@ -64,6 +68,8 @@ from aster_backend.schemas import (
     BrowserInputRequest,
     BrowserSavedSessionUseRequest,
     CommandRequest,
+    ComputerUseSessionRequest,
+    ComputerUseSessionSnapshot,
     EventTicketRequest,
     EventTicketResponse,
     TaskList,
@@ -77,6 +83,12 @@ from aster_backend.tools import (
     ToolContext,
     ToolInput,
     ToolSpec,
+)
+from aster_backend.windows_computer_use import (
+    EMERGENCY_STOP_HOTKEY,
+    ComputerUseError,
+    WindowsNotepadAdapter,
+    build_windows_computer_tools,
 )
 
 router = APIRouter()
@@ -793,6 +805,74 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
     return actor, registry
 
 
+def _is_local_computer_request(request: Request) -> bool:
+    if request.app.state.settings.app_env == "test":
+        return True
+    host = request.client.host if request.client else ""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _computer_session_expiry(session_record: ComputerUseSessionRecord) -> datetime:
+    value = session_record.expires_at
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _computer_context(actor: Actor, request: Request, session: Session, registry):
+    settings = request.app.state.settings
+    adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+    if (
+        not settings.enable_windows_computer_use
+        or not _is_local_computer_request(request)
+        or "agent:use" not in actor.permissions
+        or not adapter.control_active
+    ):
+        return actor, registry
+
+    grant = session.scalar(
+        select(ComputerUseSessionRecord).where(
+            ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+            ComputerUseSessionRecord.user_id == actor.user_id,
+            ComputerUseSessionRecord.application_scope == "notepad",
+            ComputerUseSessionRecord.expires_at > utc_now(),
+        )
+    )
+    if grant is None or not {
+        "computer:launch",
+        "computer:observe",
+        "computer:type",
+    }.issubset(set(grant.granted_actions)):
+        return actor, registry
+
+    def authorization_is_active(context: ToolContext) -> bool:
+        task = session.get(TaskRecord, context.task_id)
+        if (
+            task is None
+            or task.user_id != context.user_id
+            or task.status == "cancelled"
+            or task.cancellation_requested
+            or not adapter.control_active
+        ):
+            return False
+        active = session.scalar(
+            select(ComputerUseSessionRecord.device_id).where(
+                ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+                ComputerUseSessionRecord.user_id == context.user_id,
+                ComputerUseSessionRecord.application_scope == "notepad",
+                ComputerUseSessionRecord.expires_at > utc_now(),
+            )
+        )
+        return active is not None
+
+    registry.update(build_windows_computer_tools(adapter, authorization_is_active))
+    return (
+        Actor(actor.user_id, actor.permissions | frozenset(grant.granted_actions)),
+        registry,
+    )
+
+
 def _calendar_context(actor: Actor, request: Request, session: Session):
     registry = dict(request.app.state.tool_registry)
     connection = session.get(GoogleCalendarConnectionRecord, actor.user_id)
@@ -951,6 +1031,128 @@ def health(request: Request):
     }
 
 
+def _computer_session_snapshot(
+    session: Session, actor: Actor, settings: Settings, adapter: WindowsNotepadAdapter
+) -> ComputerUseSessionSnapshot:
+    record = session.scalar(
+        select(ComputerUseSessionRecord).where(
+            ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+            ComputerUseSessionRecord.user_id == actor.user_id,
+        )
+    )
+    expires_at = _computer_session_expiry(record) if record else None
+    active = bool(expires_at and expires_at > utc_now() and adapter.control_active)
+    return ComputerUseSessionSnapshot(
+        device_id=settings.computer_use_device_id,
+        application="notepad",
+        granted_actions=record.granted_actions if active and record else [],
+        active=active,
+        expires_at=expires_at,
+        emergency_stop_hotkey=EMERGENCY_STOP_HOTKEY,
+    )
+
+
+@v1.get("/integrations/computer-use/session", response_model=ComputerUseSessionSnapshot)
+def get_computer_use_session(
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    settings = request.app.state.settings
+    if not settings.enable_windows_computer_use:
+        raise HTTPException(404, detail={"code": "computer_use_disabled"})
+    if not _is_local_computer_request(request):
+        raise HTTPException(403, detail={"code": "computer_use_local_device_only"})
+    adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+    return _computer_session_snapshot(session, actor, settings, adapter)
+
+
+@v1.post("/integrations/computer-use/session", response_model=ComputerUseSessionSnapshot)
+def authorize_computer_use_session(
+    body: ComputerUseSessionRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    settings = request.app.state.settings
+    if not settings.enable_windows_computer_use:
+        raise HTTPException(404, detail={"code": "computer_use_disabled"})
+    if not _is_local_computer_request(request):
+        raise HTTPException(403, detail={"code": "computer_use_local_device_only"})
+    if "agent:use" not in actor.permissions:
+        raise HTTPException(403, detail={"code": "agent_permission_required"})
+
+    adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+    record = session.scalar(
+        select(ComputerUseSessionRecord)
+        .where(
+            ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+            ComputerUseSessionRecord.user_id == actor.user_id,
+        )
+        .with_for_update()
+    )
+    now = utc_now()
+    if record is None:
+        record = ComputerUseSessionRecord(
+            device_id=settings.computer_use_device_id,
+            user_id=actor.user_id,
+            application_scope=body.application,
+            granted_actions=["computer:launch", "computer:observe", "computer:type"],
+            created_at=now,
+            expires_at=now + timedelta(minutes=body.duration_minutes),
+        )
+        session.add(record)
+    else:
+        if record.application_scope != body.application:
+            raise HTTPException(409, detail={"code": "computer_use_scope_conflict"})
+        record.granted_actions = ["computer:launch", "computer:observe", "computer:type"]
+        record.expires_at = now + timedelta(minutes=body.duration_minutes)
+    control_was_active = adapter.control_active
+    try:
+        validate_runtime = getattr(adapter, "validate_runtime", None)
+        if callable(validate_runtime):
+            validate_runtime()
+        adapter.activate_control()
+    except ComputerUseError as exc:
+        session.rollback()
+        raise HTTPException(503, detail={"code": str(exc)}) from None
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        if not control_was_active:
+            adapter.deactivate_control()
+        raise HTTPException(409, detail={"code": "computer_device_owned_by_another_user"}) from None
+    return _computer_session_snapshot(session, actor, settings, adapter)
+
+
+@v1.delete("/integrations/computer-use/session", response_model=ComputerUseSessionSnapshot)
+def revoke_computer_use_session(
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    settings = request.app.state.settings
+    if not settings.enable_windows_computer_use:
+        raise HTTPException(404, detail={"code": "computer_use_disabled"})
+    if not _is_local_computer_request(request):
+        raise HTTPException(403, detail={"code": "computer_use_local_device_only"})
+    record = session.scalar(
+        select(ComputerUseSessionRecord).where(
+            ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+            ComputerUseSessionRecord.user_id == actor.user_id,
+        )
+    )
+    if record is not None:
+        record.expires_at = utc_now()
+        session.commit()
+        adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+        adapter.deactivate_control()
+    else:
+        adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+    return _computer_session_snapshot(session, actor, settings, adapter)
+
+
 @v1.post("/agent/commands", response_model=TaskSnapshot)
 def submit_command(
     body: CommandRequest,
@@ -961,6 +1163,7 @@ def submit_command(
     actor, registry = _calendar_context(actor, request, session)
     actor, registry = _gmail_context(actor, request, session, registry)
     actor, registry = _browser_context(actor, request, session, registry)
+    actor, registry = _computer_context(actor, request, session, registry)
     return start_task(
         session, actor, body, request.app.state.agent_model, registry, request.app.state.settings
     )
@@ -1350,6 +1553,7 @@ def approval_decision(
     actor, registry = _calendar_context(actor, request, session)
     actor, registry = _gmail_context(actor, request, session, registry)
     actor, registry = _browser_context(actor, request, session, registry)
+    actor, registry = _computer_context(actor, request, session, registry)
     return decide_approval(
         session,
         actor,

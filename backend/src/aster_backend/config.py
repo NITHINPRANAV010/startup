@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     gmail_content_to_gemini_enabled: bool = False
     gmail_send_enabled: bool = False
     enable_controlled_browser: bool = False
+    enable_windows_computer_use: bool = False
+    computer_use_device_id: str = "local-windows-device"
     gmail_synthetic_test_only: bool = True
     gmail_synthetic_test_label: str = "ASTER_SYNTHETIC_TEST"
     gmail_synthetic_test_marker: str = "ASTER_SYNTHETIC_TEST"
@@ -64,6 +66,14 @@ class Settings(BaseSettings):
         if not value or len(value) > 128:
             raise ValueError("DEV_USER_ID must be between 1 and 128 characters")
         return value
+
+    @model_validator(mode="after")
+    def validate_computer_use_environment(self):
+        if self.enable_windows_computer_use and self.app_env not in {"development", "test"}:
+            raise ValueError("Windows Computer Use is restricted to development and test")
+        if not self.computer_use_device_id or len(self.computer_use_device_id) > 64:
+            raise ValueError("COMPUTER_USE_DEVICE_ID must be between 1 and 64 characters")
+        return self
 
 
 @lru_cache

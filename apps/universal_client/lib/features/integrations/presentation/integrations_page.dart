@@ -32,6 +32,8 @@ class IntegrationsPage extends StatelessWidget {
       const _GoogleCalendarConnection(),
       const SizedBox(height: 10),
       const _GoogleGmailConnection(),
+      const SizedBox(height: 10),
+      const _WindowsComputerUseConnection(),
       const SizedBox(height: 25),
       Text(
         'Designed around your permissions',
@@ -65,6 +67,234 @@ class IntegrationsPage extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _WindowsComputerUseConnection extends ConsumerStatefulWidget {
+  const _WindowsComputerUseConnection();
+
+  @override
+  ConsumerState<_WindowsComputerUseConnection> createState() =>
+      _WindowsComputerUseConnectionState();
+}
+
+class _WindowsComputerUseConnectionState
+    extends ConsumerState<_WindowsComputerUseConnection> {
+  ComputerUseSession? _status;
+  String? _message;
+  bool _busy = false;
+  bool _available = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+  }
+
+  Future<void> _refresh() async {
+    final api = ref.read(apiClientProvider);
+    if (!api.hasAuth) {
+      if (mounted) {
+        setState(() {
+          _status = null;
+          _message = 'Sign in to connect this Windows device.';
+        });
+      }
+      return;
+    }
+    try {
+      final status = await api.computerUseSession();
+      if (mounted) {
+        setState(() {
+          _status = status;
+          _available = true;
+          _message = status.active
+              ? 'Control is active until ${status.expiresAt?.toLocal() ?? 'session expiry'}.'
+              : null;
+        });
+      }
+    } catch (error) {
+      final code = _computerUseErrorCode(error);
+      if (mounted) {
+        setState(() {
+          _available = code != 'computer_use_disabled';
+          _status = null;
+          _message = _computerUseError(error);
+        });
+      }
+    }
+  }
+
+  Future<void> _connect() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Allow Notepad control on this device?'),
+        content: const Text(
+          'For 15 minutes, Aster can open a new Notepad window and inspect its accessible controls. '
+          'Typing remains blocked until you review and approve the exact text in Aster. '
+          'Aster will not save, overwrite, or delete files and cannot run shell commands. '
+          'The local emergency stop is Ctrl+Alt+F12. Disconnecting returns control to you.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Allow for 15 minutes'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final status = await ref.read(apiClientProvider).connectComputerUse();
+      if (mounted) {
+        setState(() {
+          _status = status;
+          _available = true;
+          _message = status.active
+              ? 'Notepad-only control is active for 15 minutes. Stop locally with ${status.emergencyStopHotkey}.'
+              : 'The backend did not activate Windows control.';
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = _computerUseError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _disconnect() async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final status = await ref.read(apiClientProvider).disconnectComputerUse();
+      if (mounted) {
+        setState(() {
+          _status = status;
+          _message =
+              'Windows control stopped. You can now use Notepad directly.';
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = _computerUseError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _status?.active == true;
+    return SurfaceCard(
+      padding: const EdgeInsets.all(17),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.desktop_windows_outlined,
+                color: AppTokens.forest,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Windows Computer Use',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              StatusPill(
+                label: active ? 'Connected' : 'Not connected',
+                color: active ? AppTokens.forest : AppTokens.amber,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Development preview for this Windows device. Aster can open and inspect Notepad. Each text entry requires a separate approval showing the exact content and the Aster-opened window. Documents stay unsaved.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 7),
+          Text(
+            'The backend uses Windows UI Automation under your normal Windows account. No shell or arbitrary application launch is available. If you take over the window, disconnect Aster before continuing manually.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
+          if (active) ...[
+            const SizedBox(height: 7),
+            Text(
+              'Local emergency stop: ${_status!.emergencyStopHotkey}. Active until ${_status!.expiresAt?.toLocal() ?? 'session expiry'}.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: _busy || !_available ? null : _connect,
+                child: Text(
+                  active ? 'Reconnect Windows control' : 'Connect this device',
+                ),
+              ),
+              if (active)
+                OutlinedButton(
+                  onPressed: _busy ? null : _disconnect,
+                  child: const Text('Disconnect and take over'),
+                ),
+              TextButton(
+                onPressed: _busy ? null : _refresh,
+                child: const Text('Refresh status'),
+              ),
+            ],
+          ),
+          if (_message != null) ...[
+            const SizedBox(height: 8),
+            Text(_message!, style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+String? _computerUseErrorCode(Object error) {
+  if (error is! DioException) return null;
+  final detail = error.response?.data;
+  return detail is Map && detail['detail'] is Map
+      ? (detail['detail'] as Map)['code'] as String?
+      : null;
+}
+
+String _computerUseError(Object error) {
+  final code = _computerUseErrorCode(error);
+  return switch (code) {
+    'computer_use_disabled' => 'Windows Computer Use is disabled. Set ENABLE_WINDOWS_COMPUTER_USE=true in the backend environment and restart FastAPI.',
+    'computer_use_local_device_only' => 'Computer Use is available only when Aster is opened on the same device as its Windows backend.',
+    'computer_use_windows_only' => 'This backend is not running on Windows, so it cannot control this device.',
+    'computer_use_administrator_not_allowed' => 'For safety, Windows Computer Use must run without Administrator privileges. Restart FastAPI as a normal user.',
+    'computer_use_pywinauto_unavailable' => 'Install the optional backend dependency with uv sync --extra dev --extra windows-computer-use, then restart FastAPI.',
+    'computer_use_runtime_unavailable' => 'Windows UI Automation could not initialize. Restart FastAPI in the interactive desktop session and try again.',
+    'computer_use_emergency_stop_unavailable' => 'The emergency-stop shortcut could not be registered. Close any application using Ctrl+Alt+F12 and retry.',
+    'computer_device_owned_by_another_user' => 'This Windows device is already connected to another Aster account. Disconnect that account first.',
+    _ =>
+      error is DioException && error.response == null
+          ? 'Could not reach the Aster backend. Check that it is running.'
+          : 'Windows control could not be enabled. Review the backend error and retry.',
+  };
 }
 
 class _GoogleGmailConnection extends ConsumerStatefulWidget {

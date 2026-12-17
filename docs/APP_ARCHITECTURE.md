@@ -19,6 +19,8 @@ flowchart LR
   C -->|decision for exact action| API
   API --> CAL[Registered Calendar adapter]
   API --> GMAIL[Separate Gmail adapter]
+  API --> DEVICE[Owner-scoped local device adapter]
+  DEVICE --> UIA[Windows UI Automation / pywinauto]
   CAL --> VERIFY[Verify adapter result]
   GMAIL --> VERIFY
   GMAIL -->|backend OAuth token| GOOGLEMAIL[Google Gmail API]
@@ -36,7 +38,7 @@ The Flutter client is initialized at `apps/universal_client/` with the official 
 - `features/assistant`, `tasks`, `approvals`, `integrations`, `activity`: presentation and application state for the MVP.
 - `platform/`: interfaces and platform adapters for storage, voice, notifications, and later Bluetooth.
 
-The current Flutter shell connects command entry, task history, approvals, cancellation, activity, preferences, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; the development token is accepted only in development/test and is not a Supabase sign-in fallback. Structured execution components display backend-reported state. Google Calendar is real when connected. Gmail has independent OAuth/consent controls and approval previews; automated provider tests pass, but live Gmail authorization and provider behavior still require manual test-account verification. Reminders and device actions remain outside the current implementation.
+The current Flutter shell connects command entry, task history, approvals, cancellation, activity, preferences, and snapshots to FastAPI through typed models and Dio. Supabase Auth sessions are used when configured; the development token is accepted only in development/test and is not a Supabase sign-in fallback. Structured execution components display backend-reported state. Google Calendar is real when connected. Gmail has independent OAuth/consent controls and approval previews; automated provider tests pass, but live Gmail authorization and provider behavior still require manual test-account verification. Windows Computer Use includes explicit authenticated connect/disconnect controls and a Notepad approval preview. Automated backend and UIA boundary tests are in place, while user-observed device acceptance remains pending. Clients do not directly invoke platform automation or provider APIs.
 
 Add domain/data separation where it clarifies real workflows; avoid empty layers and speculative modules.
 
@@ -59,3 +61,9 @@ Mock adapters are permitted for automated tests and UI development, but must be 
 ## Structured responses and task state
 
 The client renders only typed, recognized components: text, task plan, progress event, approval request, Calendar preview, result, and error. Backend events—not timer-driven animations—drive progress. REST task snapshots recover missed events; the backend owns state and sequence numbers. The LLM may propose an action but cannot authorize it or emit executable UI code.
+
+## Native Computer Use boundary
+
+Tool selection, authorization, approval, task state, and verification remain in FastAPI. A Windows local adapter is exposed only after the signed-in owner explicitly connects the local device. Device grants are user-scoped in PostgreSQL and subject to RLS. The adapter runs under the normal interactive Windows user and is not an unauthenticated local network service. Model output is a validated action name and typed arguments. Executable code, arbitrary paths, PowerShell, shell commands, and credentials are rejected by design.
+
+The first native vertical slice is a local Windows UI Automation adapter behind the existing FastAPI tool registry. It is not an orchestration framework. `pywinauto` launches only the fixed Notepad executable, accepts only a new window created after launch, and binds authorization to the user, task, process, window handle, editor runtime ID, and selected tab identity. Gemini may request a typed tool, while the backend owns the grant and approval. Typing requires approval of the exact text and target window, rechecks the device grant, window, selected document, and focus immediately before input, refuses non-empty documents, never saves or deletes files, and reads back the result. The adapter runs only on the local Windows backend in development/test and requires a non-elevated interactive session. The emergency shortcut Ctrl+Alt+F12 prevents subsequent actions and clears local target bindings. Cancellation and the shortcut are cooperative around bounded UIA operations. An in-flight COM call cannot be interrupted, so the backend never claims otherwise. Screen previews are outside the 7A Notepad slice. Platform support beyond Windows remains unverified. See [Milestone 7 plan](MILESTONE7_PLAN.md) and [framework evaluation](FRAMEWORK_EVALUATION_MILESTONE7.md).
