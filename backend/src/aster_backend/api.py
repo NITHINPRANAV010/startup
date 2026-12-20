@@ -70,6 +70,9 @@ from aster_backend.schemas import (
     CommandRequest,
     ComputerUseSessionRequest,
     ComputerUseSessionSnapshot,
+    ComputerUseTargetList,
+    ComputerUseTargetSelectionRequest,
+    ComputerUseTargetSelectionSnapshot,
     EventTicketRequest,
     EventTicketResponse,
     TaskList,
@@ -1052,6 +1055,35 @@ def _computer_session_snapshot(
     )
 
 
+def _require_active_computer_session(
+    request: Request, actor: Actor, session: Session
+) -> WindowsNotepadAdapter:
+    settings = request.app.state.settings
+    if not settings.enable_windows_computer_use:
+        raise HTTPException(404, detail={"code": "computer_use_disabled"})
+    if not _is_local_computer_request(request):
+        raise HTTPException(403, detail={"code": "computer_use_local_device_only"})
+    if "agent:use" not in actor.permissions:
+        raise HTTPException(403, detail={"code": "agent_permission_required"})
+    adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
+    record = session.scalar(
+        select(ComputerUseSessionRecord).where(
+            ComputerUseSessionRecord.device_id == settings.computer_use_device_id,
+            ComputerUseSessionRecord.user_id == actor.user_id,
+        )
+    )
+    if (
+        record is None
+        or not adapter.control_active
+        or (_computer_session_expiry(record) or utc_now()) <= utc_now()
+        or not {"computer:launch", "computer:observe", "computer:type"}.issubset(
+            set(record.granted_actions or [])
+        )
+    ):
+        raise HTTPException(403, detail={"code": "computer_use_session_expired_or_cancelled"})
+    return adapter
+
+
 @v1.get("/integrations/computer-use/session", response_model=ComputerUseSessionSnapshot)
 def get_computer_use_session(
     request: Request,
@@ -1065,6 +1097,38 @@ def get_computer_use_session(
         raise HTTPException(403, detail={"code": "computer_use_local_device_only"})
     adapter = request.app.state.computer_use_adapter or WindowsNotepadAdapter()
     return _computer_session_snapshot(session, actor, settings, adapter)
+
+
+@v1.get("/integrations/computer-use/notepad-targets", response_model=ComputerUseTargetList)
+def list_manual_notepad_targets(
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    adapter = _require_active_computer_session(request, actor, session)
+    try:
+        return {"items": adapter.list_manual_targets(actor.user_id)}
+    except ComputerUseError as exc:
+        raise HTTPException(503, detail={"code": str(exc)}) from None
+
+
+@v1.post(
+    "/integrations/computer-use/notepad-targets/{candidate_id}/select",
+    response_model=ComputerUseTargetSelectionSnapshot,
+)
+def select_manual_notepad_target(
+    candidate_id: str,
+    body: ComputerUseTargetSelectionRequest,
+    request: Request,
+    actor: Actor = Depends(require_actor),
+    session: Session = Depends(get_session),
+):
+    adapter = _require_active_computer_session(request, actor, session)
+    try:
+        return adapter.select_manual_target(actor.user_id, candidate_id)
+    except ComputerUseError as exc:
+        status_code = 404 if "expired_or_unowned" in str(exc) else 409
+        raise HTTPException(status_code, detail={"code": str(exc)}) from None
 
 
 @v1.post("/integrations/computer-use/session", response_model=ComputerUseSessionSnapshot)

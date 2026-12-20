@@ -165,3 +165,28 @@ class ComputerUseSessionSnapshot(BaseModel):
     active: bool
     expires_at: datetime | None = None
     emergency_stop_hotkey: str
+
+
+class ComputerUseTargetSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Literal[True]
+
+
+class ComputerUseTargetCandidate(BaseModel):
+    candidate_id: str
+    window_id: int
+    window_title: str
+    tab_title: str
+    tab_count: int
+
+
+class ComputerUseTargetList(BaseModel):
+    items: list[ComputerUseTargetCandidate]
+
+
+class ComputerUseTargetSelectionSnapshot(BaseModel):
+    selected: Literal[True]
+    window_id: int
+    window_title: str
+    tab_title: str
+    expires_in_seconds: int

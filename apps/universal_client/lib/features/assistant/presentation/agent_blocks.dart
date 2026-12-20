@@ -18,6 +18,7 @@ String taskErrorMessage(String code) => switch (code) {
   'computer_use_notepad_activation_failed' => 'Windows could not launch Notepad through its registered app identity. No text was entered. Check that Notepad is installed, then reconnect Windows Computer Use and retry.',
   'computer_use_notepad_launch_failed' => 'Windows could not launch a new Notepad window. No text was entered. Check Notepad and reconnect Windows Computer Use before retrying.',
   'computer_use_new_notepad_window_unavailable' => 'Windows did not expose one unique new Notepad window for this task. No text was entered. Existing Notepad windows were left untouched. Check whether a new unsaved draft appeared before retrying.',
+  'computer_use_new_notepad_window_ambiguous' => 'More than one new Notepad window appeared during activation. Aster stopped without selecting one or entering text. In Integrations, choose the exact blank single-tab window you want Aster to use, then submit the task again.',
   'computer_use_outcome_unknown' => 'Aster could not confirm whether the text finished entering. Inspect the new unsaved Notepad document before doing anything else. Aster will not repeat the input.',
   'computer_use_emergency_stopped' => 'Windows control stopped. Aster did not start another computer action. Reconnect only if you want to continue.',
   'computer_use_session_expired_or_cancelled' ||

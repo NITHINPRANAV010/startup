@@ -37,6 +37,10 @@ void main() {
       taskErrorMessage('computer_use_notepad_activation_failed'),
       contains('No text was entered'),
     );
+    expect(
+      taskErrorMessage('computer_use_new_notepad_window_ambiguous'),
+      contains('choose the exact blank single-tab window'),
+    );
   });
 
   testWidgets(

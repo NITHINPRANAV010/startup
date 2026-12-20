@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -104,6 +104,27 @@ def _activate_packaged_notepad_process() -> int:
     if process_id <= 0:
         raise ComputerUseError("computer_use_notepad_activation_failed")
     return process_id
+
+
+@dataclass(frozen=True)
+class _NativeNotepadWindow:
+    handle: int
+    process_id: int
+    visible: bool
+
+
+@dataclass(frozen=True)
+class _ManualNotepadCandidate:
+    candidate_id: str
+    user_id: str
+    process_id: int
+    window_handle: int
+    window_title: str
+    editor_runtime_id: tuple[int, ...]
+    tab_count: int
+    selected_tab_runtime_id: tuple[int, ...] | None
+    selected_tab_title: str | None
+    expires_at: float
 
 
 @dataclass(frozen=True)
@@ -232,15 +253,20 @@ class WindowsNotepadAdapter:
     """Operate only on Notepad windows opened and bound by this adapter instance."""
 
     _action_lock = threading.Lock()
+    _candidate_stability_seconds = 0.35
 
     def __init__(self) -> None:
         self._targets: dict[str, _NotepadTarget] = {}
+        self._manual_candidates: dict[str, _ManualNotepadCandidate] = {}
+        self._selected_manual_candidate_by_user: dict[str, str] = {}
         self._targets_lock = threading.RLock()
         self.emergency_stop = WindowsEmergencyStop(self._invalidate_targets)
 
     def _invalidate_targets(self) -> None:
         with self._targets_lock:
             self._targets.clear()
+            self._manual_candidates.clear()
+            self._selected_manual_candidate_by_user.clear()
 
     @staticmethod
     def _is_windows() -> bool:
@@ -254,6 +280,16 @@ class WindowsNotepadAdapter:
             ]
             for target_id in expired:
                 self._targets.pop(target_id, None)
+            expired_candidates = [
+                candidate_id
+                for candidate_id, candidate in self._manual_candidates.items()
+                if candidate.expires_at <= now
+            ]
+            for candidate_id in expired_candidates:
+                self._manual_candidates.pop(candidate_id, None)
+            for user_id, candidate_id in list(self._selected_manual_candidate_by_user.items()):
+                if candidate_id not in self._manual_candidates:
+                    self._selected_manual_candidate_by_user.pop(user_id, None)
 
     @property
     def control_active(self) -> bool:
@@ -346,6 +382,56 @@ class WindowsNotepadAdapter:
         user32.GetForegroundWindow.restype = ctypes.c_void_p
         return int(user32.GetForegroundWindow() or 0)
 
+    @staticmethod
+    def _native_notepad_windows() -> tuple[_NativeNotepadWindow, ...]:
+        """Return a native top-level HWND snapshot without relying on UIA enumeration.
+
+        Packaged Notepad may add a top-level window before its UIA provider exposes
+        that window through Desktop.windows(). HWND/PID snapshots are therefore the
+        source of truth for deciding which windows appeared during activation. UIA
+        is still used to inspect the exact handle and its document before binding.
+        """
+        if os.name != "nt":
+            raise ComputerUseError("computer_use_windows_only")
+        import ctypes.wintypes as wintypes
+
+        user32 = ctypes.windll.user32
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        windows: list[_NativeNotepadWindow] = []
+
+        def visit(hwnd: int, _parameter: int) -> bool:
+            buffer = ctypes.create_unicode_buffer(256)
+            is_notepad = user32.GetClassNameW(hwnd, buffer, len(buffer)) and (
+                buffer.value.casefold() == "notepad"
+            )
+            if is_notepad:
+                process_id = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+                windows.append(
+                    _NativeNotepadWindow(
+                        handle=int(hwnd),
+                        process_id=int(process_id.value),
+                        visible=bool(user32.IsWindowVisible(hwnd)),
+                    )
+                )
+            return True
+
+        callback = callback_type(visit)
+        if not user32.EnumWindows(callback, 0):
+            raise ComputerUseError("computer_use_window_enumeration_failed")
+        return tuple(windows)
+
     def open_notepad(
         self,
         context: ToolContext,
@@ -376,63 +462,125 @@ class WindowsNotepadAdapter:
             except Exception as exc:
                 raise ComputerUseError("computer_use_notepad_launch_failed") from exc
 
-    def _open_notepad_locked(
-        self,
-        context: ToolContext,
-        authorization_is_active: Callable[[ToolContext], bool],
-    ) -> dict:
-        self._prune_targets()
-        with self._targets_lock:
-            if any(
-                target.user_id == context.user_id and target.task_id == context.task_id
-                for target in self._targets.values()
-            ):
-                raise ComputerUseError("computer_use_task_target_exists")
-        executable = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad.exe"
-        if not executable.is_file():
-            raise ComputerUseError("computer_use_notepad_not_found")
-        preexisting_handles = {int(window.handle) for window in self._desktop().windows()}
-        # Windows can redirect this executable to the packaged Notepad app.
-        # The activation manager supplies that app instance's PID so the
-        # subsequent new-window check remains bound to the actual UIA process.
-        process_id = self._launch_notepad_process(executable)
-        deadline = time.monotonic() + 10
-        candidates = []
-        while time.monotonic() < deadline:
-            if not self.control_active:
-                raise ComputerUseError("computer_use_emergency_stopped")
-            if not authorization_is_active(context):
-                raise ComputerUseError("computer_use_session_expired_or_cancelled")
-            candidates = [
-                window
-                for window in self._desktop().windows()
-                if "notepad" in (window.window_text() or "").casefold()
-                and getattr(window.element_info, "process_id", None) == process_id
-                and int(window.handle) not in preexisting_handles
-            ]
-            if candidates:
-                break
-            time.sleep(0.05)
-        if len(candidates) != 1:
-            raise ComputerUseError("computer_use_new_notepad_window_unavailable")
-        window = candidates[0]
+    def _window_for_native_identity(self, handle: int, process_id: int):
         try:
-            window.wait("visible enabled", timeout=3)
-            editor = self._editor(window)
-            if self._read_text(editor) != "":
-                raise ComputerUseError("computer_use_notepad_not_blank")
-            tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
-            if tab_count > 1:
-                raise ComputerUseError("computer_use_multiple_documents_unsupported")
-        except ComputerUseError:
-            raise
+            window_spec = self._desktop().window(handle=handle)
+            window_spec.wait("visible enabled", timeout=0.5)
+            window = window_spec.wrapper_object()
         except Exception as exc:
             raise ComputerUseError("computer_use_notepad_unavailable") from exc
+        if (
+            int(window.handle) != handle
+            or int(getattr(window.element_info, "process_id", -1)) != process_id
+            or not window.is_visible()
+            or not window.is_enabled()
+        ):
+            raise ComputerUseError("computer_use_target_changed")
+        return window
 
+    def list_manual_targets(self, user_id: str) -> list[dict[str, object]]:
+        """List only blank, single-document Notepad windows for explicit user choice."""
         if not self.control_active:
             raise ComputerUseError("computer_use_emergency_stopped")
-        if not authorization_is_active(context):
-            raise ComputerUseError("computer_use_session_expired_or_cancelled")
+        self._prune_targets()
+        candidates: list[_ManualNotepadCandidate] = []
+        for native_window in self._native_notepad_windows():
+            if not native_window.visible:
+                continue
+            try:
+                window = self._window_for_native_identity(
+                    native_window.handle, native_window.process_id
+                )
+                editor = self._editor(window)
+                if self._read_text(editor) != "":
+                    continue
+                tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+                if tab_count > 1:
+                    continue
+                candidates.append(
+                    _ManualNotepadCandidate(
+                        candidate_id=secrets.token_urlsafe(32),
+                        user_id=user_id,
+                        process_id=native_window.process_id,
+                        window_handle=native_window.handle,
+                        window_title=window.window_text(),
+                        editor_runtime_id=self._editor_runtime_id(editor),
+                        tab_count=tab_count,
+                        selected_tab_runtime_id=selected_tab_runtime_id,
+                        selected_tab_title=selected_tab_title,
+                        expires_at=time.monotonic() + 120,
+                    )
+                )
+            except ComputerUseError:
+                # Unavailable, nonblank, or ambiguous windows are omitted.
+                continue
+        with self._targets_lock:
+            for candidate_id, candidate in list(self._manual_candidates.items()):
+                if candidate.user_id == user_id:
+                    self._manual_candidates.pop(candidate_id, None)
+            self._selected_manual_candidate_by_user.pop(user_id, None)
+            self._manual_candidates.update(
+                {candidate.candidate_id: candidate for candidate in candidates}
+            )
+        return [
+            {
+                "candidate_id": candidate.candidate_id,
+                "window_id": candidate.window_handle,
+                "window_title": candidate.window_title,
+                "tab_title": candidate.selected_tab_title or "Untitled document",
+                "tab_count": candidate.tab_count,
+            }
+            for candidate in candidates
+        ]
+
+    def select_manual_target(self, user_id: str, candidate_id: str) -> dict[str, object]:
+        """Record one explicit, short-lived selection after rechecking blank state."""
+        self._prune_targets()
+        with self._targets_lock:
+            candidate = self._manual_candidates.get(candidate_id)
+        if (
+            candidate is None
+            or candidate.user_id != user_id
+            or candidate.expires_at <= time.monotonic()
+        ):
+            raise ComputerUseError("computer_use_manual_target_expired_or_unowned")
+        window = self._window_for_native_identity(candidate.window_handle, candidate.process_id)
+        editor = self._editor(window)
+        tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+        if (
+            self._read_text(editor) != ""
+            or self._editor_runtime_id(editor) != candidate.editor_runtime_id
+            or tab_count != candidate.tab_count
+            or selected_tab_runtime_id != candidate.selected_tab_runtime_id
+            or selected_tab_title != candidate.selected_tab_title
+        ):
+            raise ComputerUseError("computer_use_manual_target_changed")
+        candidate = replace(candidate, expires_at=time.monotonic() + 120)
+        with self._targets_lock:
+            self._manual_candidates[candidate_id] = candidate
+            self._selected_manual_candidate_by_user[user_id] = candidate_id
+        return {
+            "selected": True,
+            "window_id": candidate.window_handle,
+            "window_title": candidate.window_title,
+            "tab_title": candidate.selected_tab_title or "Untitled document",
+            "expires_in_seconds": 120,
+        }
+
+    def _bind_task_target(
+        self,
+        *,
+        context: ToolContext,
+        window,
+        process_id: int,
+        editor,
+        manually_selected: bool,
+    ) -> dict[str, object]:
+        if self._read_text(editor) != "":
+            raise ComputerUseError("computer_use_notepad_not_blank")
+        tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+        if tab_count > 1:
+            raise ComputerUseError("computer_use_multiple_documents_unsupported")
         target_id = secrets.token_urlsafe(32)
         document_id = uuid4().hex
         title = window.window_text()
@@ -459,10 +607,151 @@ class WindowsNotepadAdapter:
             "document_id": document_id,
             "window_title": title,
             "document_blank": True,
-            "launched_by_aster": True,
+            "launched_by_aster": not manually_selected,
+            "manually_selected": manually_selected,
             "control_types": ["Edit"],
             "simulated": False,
         }
+
+    def _open_notepad_locked(
+        self,
+        context: ToolContext,
+        authorization_is_active: Callable[[ToolContext], bool],
+    ) -> dict:
+        self._prune_targets()
+        with self._targets_lock:
+            if any(
+                target.user_id == context.user_id and target.task_id == context.task_id
+                for target in self._targets.values()
+            ):
+                raise ComputerUseError("computer_use_task_target_exists")
+            selected_candidate_id = self._selected_manual_candidate_by_user.pop(
+                context.user_id, None
+            )
+            selected_candidate = (
+                self._manual_candidates.pop(selected_candidate_id, None)
+                if selected_candidate_id
+                else None
+            )
+        if selected_candidate is not None:
+            if selected_candidate.user_id != context.user_id:
+                raise ComputerUseError("computer_use_manual_target_expired_or_unowned")
+            window = self._window_for_native_identity(
+                selected_candidate.window_handle, selected_candidate.process_id
+            )
+            editor = self._editor(window)
+            tab_count, selected_tab_runtime_id, selected_tab_title = self._tab_snapshot(window)
+            if (
+                self._read_text(editor) != ""
+                or window.window_text() != selected_candidate.window_title
+                or self._editor_runtime_id(editor) != selected_candidate.editor_runtime_id
+                or tab_count != selected_candidate.tab_count
+                or selected_tab_runtime_id != selected_candidate.selected_tab_runtime_id
+                or selected_tab_title != selected_candidate.selected_tab_title
+            ):
+                raise ComputerUseError("computer_use_manual_target_changed")
+            if not self.control_active or not authorization_is_active(context):
+                raise ComputerUseError("computer_use_session_expired_or_cancelled")
+            return self._bind_task_target(
+                context=context,
+                window=window,
+                process_id=selected_candidate.process_id,
+                editor=editor,
+                manually_selected=True,
+            )
+        executable = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad.exe"
+        if not executable.is_file():
+            raise ComputerUseError("computer_use_notepad_not_found")
+        # UIA enumeration can lag behind the native window manager. Take the
+        # before snapshot from EnumWindows so a late UIA result cannot make an
+        # older Notepad window look newly launched by this task.
+        preexisting_handles = {window.handle for window in self._native_notepad_windows()}
+        # Windows can redirect this executable to the packaged Notepad app.
+        # The activation manager supplies that app instance's PID so the
+        # subsequent new-window check remains bound to the actual UIA process.
+        process_id = self._launch_notepad_process(executable)
+        deadline = time.monotonic() + 10
+        candidate_handles: list[int] = []
+        stable_candidate_handle: int | None = None
+        candidate_seen_at: float | None = None
+        window = None
+        while time.monotonic() < deadline:
+            if not self.control_active:
+                raise ComputerUseError("computer_use_emergency_stopped")
+            if not authorization_is_active(context):
+                raise ComputerUseError("computer_use_session_expired_or_cancelled")
+            candidate_handles = [
+                item.handle
+                for item in self._native_notepad_windows()
+                if item.visible
+                and item.process_id == process_id
+                and item.handle not in preexisting_handles
+            ]
+            if len(candidate_handles) > 1:
+                raise ComputerUseError("computer_use_new_notepad_window_ambiguous")
+            if len(candidate_handles) == 1:
+                current_handle = candidate_handles[0]
+                if current_handle != stable_candidate_handle:
+                    stable_candidate_handle = current_handle
+                    candidate_seen_at = time.monotonic()
+                elif (
+                    candidate_seen_at is not None
+                    and time.monotonic() - candidate_seen_at >= self._candidate_stability_seconds
+                ):
+                    try:
+                        # Resolve this exact HWND directly. Desktop.windows() may
+                        # still omit it while the packaged app's UIA provider starts.
+                        window_spec = self._desktop().window(handle=current_handle)
+                        window_spec.wait("visible enabled", timeout=0.2)
+                        window = window_spec.wrapper_object()
+                        latest = [
+                            item.handle
+                            for item in self._native_notepad_windows()
+                            if item.visible
+                            and item.process_id == process_id
+                            and item.handle not in preexisting_handles
+                        ]
+                        if len(latest) > 1:
+                            raise ComputerUseError("computer_use_new_notepad_window_ambiguous")
+                        if latest != [current_handle]:
+                            window = None
+                            stable_candidate_handle = None
+                            candidate_seen_at = None
+                    except ComputerUseError:
+                        raise
+                    except Exception:
+                        window = None
+            else:
+                stable_candidate_handle = None
+                candidate_seen_at = None
+            if window is not None:
+                break
+            time.sleep(0.1)
+        if window is None:
+            raise ComputerUseError("computer_use_new_notepad_window_unavailable")
+        try:
+            if int(window.handle) != candidate_handles[0]:
+                raise ComputerUseError("computer_use_target_changed")
+            if int(getattr(window.element_info, "process_id", -1)) != process_id:
+                raise ComputerUseError("computer_use_target_changed")
+            window.wait("visible enabled", timeout=3)
+            editor = self._editor(window)
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_notepad_unavailable") from exc
+
+        if not self.control_active:
+            raise ComputerUseError("computer_use_emergency_stopped")
+        if not authorization_is_active(context):
+            raise ComputerUseError("computer_use_session_expired_or_cancelled")
+        return self._bind_task_target(
+            context=context,
+            window=window,
+            process_id=process_id,
+            editor=editor,
+            manually_selected=False,
+        )
 
     def _bound_window(self, target_id: str, document_id: str, context: ToolContext):
         self._prune_targets()
@@ -639,8 +928,9 @@ def build_windows_computer_tools(
         "computer_open_notepad": ToolSpec(
             name="computer_open_notepad",
             description=(
-                "Open a new Notepad window and bind a user-owned, task-specific unsaved document. "
-                "Never select or modify an existing Notepad window."
+                "Open and bind a new Notepad window, unless the user explicitly selected a "
+                "specific blank Notepad document through the local device UI. Never select a "
+                "window or document without that launch or explicit user selection."
             ),
             input_model=OpenNotepadInput,
             required_permissions=frozenset({"computer:launch"}),
@@ -652,7 +942,10 @@ def build_windows_computer_tools(
                 and result.get("application") == "Notepad"
                 and bool(result.get("target_id"))
                 and bool(result.get("document_id"))
-                and result.get("launched_by_aster") is True
+                and (
+                    result.get("launched_by_aster") is True
+                    or result.get("manually_selected") is True
+                )
                 and result.get("document_blank") is True
             ),
             timeout_seconds=20,

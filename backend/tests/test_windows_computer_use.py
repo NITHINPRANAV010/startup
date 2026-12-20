@@ -18,6 +18,7 @@ from aster_backend.windows_computer_use import (
     ComputerUseError,
     WindowsNotepadAdapter,
     _activate_packaged_notepad_process,
+    _NativeNotepadWindow,
     _NotepadTarget,
 )
 
@@ -90,6 +91,8 @@ class FakeNotepadAdapter:
     def __init__(self):
         self.opened = []
         self.typed = []
+        self.selected_manual_targets = []
+        self.manual_selection = False
         self.emergency_stop = SimpleNamespace(is_stopped=True)
 
     def activate_control(self):
@@ -99,6 +102,27 @@ class FakeNotepadAdapter:
     def deactivate_control(self):
         self.control_active = False
         self.emergency_stop.is_stopped = True
+
+    def list_manual_targets(self, user_id):
+        return [
+            {
+                "candidate_id": f"{user_id}-candidate",
+                "window_id": 202,
+                "window_title": WINDOW_TITLE,
+                "tab_title": "Untitled",
+                "tab_count": 1,
+            }
+        ]
+
+    def select_manual_target(self, user_id, candidate_id):
+        self.selected_manual_targets.append((user_id, candidate_id))
+        return {
+            "selected": True,
+            "window_id": 202,
+            "window_title": WINDOW_TITLE,
+            "tab_title": "Untitled",
+            "expires_in_seconds": 120,
+        }
 
     def open_notepad(self, context, authorization_is_active):
         assert self.control_active
@@ -111,7 +135,8 @@ class FakeNotepadAdapter:
             "document_id": DOCUMENT_ID,
             "window_title": WINDOW_TITLE,
             "document_blank": True,
-            "launched_by_aster": True,
+            "launched_by_aster": not self.manual_selection,
+            "manually_selected": self.manual_selection,
             "control_types": ["Edit"],
             "simulated": False,
         }
@@ -266,6 +291,51 @@ def test_authenticated_computer_use_requires_connection_and_exact_approval(
     assert adapter.typed == [TEST_TEXT]
 
 
+def test_manual_target_selection_requires_active_user_session_and_explicit_confirmation(
+    computer_api, computer_headers, monkeypatch
+):
+    from aster_backend import auth
+
+    client, _app, adapter, _model = computer_api
+    targets_url = "/api/v1/integrations/computer-use/notepad-targets"
+    assert client.get(targets_url, headers=computer_headers).status_code == 403
+    assert _connect(client, computer_headers).status_code == 200
+
+    listed = client.get(targets_url, headers=computer_headers)
+    assert listed.status_code == 200
+    candidate = listed.json()["items"][0]
+    selection_url = f"{targets_url}/{candidate['candidate_id']}/select"
+    not_confirmed = client.post(selection_url, headers=computer_headers, json={"confirm": False})
+    assert not_confirmed.status_code == 422
+    selected = client.post(selection_url, headers=computer_headers, json={"confirm": True})
+    assert selected.status_code == 200
+    assert selected.json()["selected"] is True
+    assert adapter.selected_manual_targets == [("computer-user", candidate["candidate_id"])]
+    monkeypatch.setattr(
+        auth,
+        "_verify_supabase_token",
+        lambda _token, _settings: Actor("other-user", frozenset({"agent:use"})),
+    )
+    other = client.get(targets_url, headers={"Authorization": "Bearer other-token"})
+    assert other.status_code == 403
+    assert adapter.selected_manual_targets == [("computer-user", candidate["candidate_id"])]
+
+
+def test_manually_selected_blank_target_still_requires_exact_text_approval(
+    computer_api, computer_headers
+):
+    client, _app, adapter, _model = computer_api
+    assert _connect(client, computer_headers).status_code == 200
+    adapter.manual_selection = True
+
+    task = _submit(client, computer_headers).json()
+
+    assert task["status"] == "waiting_for_approval"
+    assert task["approval"]["action"] == "computer_prepare_notepad_text"
+    assert task["approval"]["parameters"]["text"] == TEST_TEXT
+    assert adapter.typed == []
+
+
 def test_tool_selection_and_execution_failure_are_persisted_for_the_user(
     computer_api, computer_headers
 ):
@@ -414,6 +484,9 @@ class _FakeWindow:
     def wait(self, _state, timeout):
         assert timeout > 0
 
+    def wrapper_object(self):
+        return self
+
     def is_visible(self):
         return self.visible
 
@@ -444,11 +517,16 @@ class _FakeTab:
 
 
 class _FakeDesktop:
-    def __init__(self, windows):
+    def __init__(self, windows, resolvable_windows=None):
         self._windows = windows
+        all_windows = resolvable_windows if resolvable_windows is not None else windows
+        self._by_handle = {window.handle: window for window in all_windows}
 
     def windows(self):
         return self._windows
+
+    def window(self, *, handle):
+        return self._by_handle[handle]
 
 
 def test_packaged_notepad_activation_uses_registered_aumid_and_returns_pid(monkeypatch):
@@ -486,7 +564,7 @@ def test_packaged_notepad_activation_uses_registered_aumid_and_returns_pid(monke
     assert calls["factory"][1]["clsctx"] == 4
 
 
-def test_new_notepad_window_is_bound_to_activation_pid_and_new_handle(monkeypatch, tmp_path):
+def test_new_notepad_window_uses_native_delta_when_uia_list_lags(monkeypatch, tmp_path):
 
     system32 = tmp_path / "System32"
     system32.mkdir()
@@ -497,16 +575,26 @@ def test_new_notepad_window_is_bound_to_activation_pid_and_new_handle(monkeypatc
     existing_window = _FakeWindow(101, 54321, existing_editor, title="Existing - Notepad")
     new_editor = _FakeEditor(runtime_id=(1, 2, 3))
     new_window = _FakeWindow(202, 54321, new_editor)
-    desktops = iter(
-        [
-            _FakeDesktop([existing_window]),
-            _FakeDesktop([existing_window, new_window]),
-        ]
+    # UIA's desktop list has not exposed HWND 202 yet, while direct lookup by
+    # the native HWND already resolves the exact newly-created window.
+    desktop = _FakeDesktop([existing_window], resolvable_windows=[existing_window, new_window])
+    before_snapshot = (_NativeNotepadWindow(101, 54321, True),)
+    after_snapshot = (
+        _NativeNotepadWindow(101, 54321, True),
+        _NativeNotepadWindow(202, 54321, True),
     )
+    snapshots = 0
+
+    def native_snapshot():
+        nonlocal snapshots
+        snapshots += 1
+        return before_snapshot if snapshots == 1 else after_snapshot
+
     adapter = WindowsNotepadAdapter()
     adapter._is_windows = lambda: True
     adapter.emergency_stop = _FakeStop(stopped=False)
-    adapter._desktop = lambda: next(desktops)
+    adapter._desktop = lambda: desktop
+    adapter._native_notepad_windows = native_snapshot
     adapter._launch_notepad_process = lambda _executable: 54321
     adapter._editor = lambda window: window.editor
     adapter._tab_snapshot = lambda _window: (0, None, None)
@@ -520,6 +608,155 @@ def test_new_notepad_window_is_bound_to_activation_pid_and_new_handle(monkeypatc
     assert target.window_handle == 202
     assert target.process_id == 54321
     assert existing_editor.writes == []
+
+
+def test_multiple_new_native_notepad_windows_fail_closed_without_selecting_first(
+    monkeypatch, tmp_path
+):
+    system32 = tmp_path / "System32"
+    system32.mkdir()
+    (system32 / "notepad.exe").write_bytes(b"test executable placeholder")
+    monkeypatch.setenv("WINDIR", str(tmp_path))
+
+    existing = _NativeNotepadWindow(101, 54321, True)
+    added_a = _NativeNotepadWindow(202, 54321, True)
+    added_b = _NativeNotepadWindow(303, 54321, True)
+    snapshots = iter([(existing,), (existing, added_a, added_b)])
+    adapter = WindowsNotepadAdapter()
+    adapter._is_windows = lambda: True
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: next(snapshots)
+    adapter._launch_notepad_process = lambda _executable: 54321
+
+    with pytest.raises(ComputerUseError, match="computer_use_new_notepad_window_ambiguous"):
+        adapter.open_notepad(
+            ToolContext("computer-user", "ambiguous-notepad-task"), lambda _context: True
+        )
+    assert adapter._targets == {}
+
+
+def test_existing_window_returned_by_reused_process_is_not_treated_as_new(monkeypatch, tmp_path):
+    system32 = tmp_path / "System32"
+    system32.mkdir()
+    (system32 / "notepad.exe").write_bytes(b"test executable placeholder")
+    monkeypatch.setenv("WINDIR", str(tmp_path))
+
+    existing = _NativeNotepadWindow(101, 54321, True)
+    adapter = WindowsNotepadAdapter()
+    adapter._is_windows = lambda: True
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: (existing,)
+    adapter._launch_notepad_process = lambda _executable: 54321
+    clock = iter([0.0, 1.0, 12.0])
+    monkeypatch.setattr("aster_backend.windows_computer_use.time.monotonic", lambda: next(clock))
+
+    with pytest.raises(ComputerUseError, match="computer_use_new_notepad_window_unavailable"):
+        adapter.open_notepad(
+            ToolContext("computer-user", "reused-notepad-task"), lambda _context: True
+        )
+    assert adapter._targets == {}
+
+
+def test_manual_target_selection_is_user_bound_blank_and_single_use():
+    first_editor = _FakeEditor(runtime_id=(1, 1, 1))
+    second_editor = _FakeEditor(runtime_id=(2, 2, 2))
+    nonblank_editor = _FakeEditor(runtime_id=(3, 3, 3))
+    nonblank_editor.value = "existing content"
+    multi_tab_editor = _FakeEditor(runtime_id=(4, 4, 4))
+    first_tab = _FakeTab((1, 2, 1), "Untitled", True)
+    second_tab = _FakeTab((2, 2, 2), "Untitled", True)
+    multi_tab_a = _FakeTab((4, 1, 1), "First", False)
+    multi_tab_b = _FakeTab((4, 1, 2), "Second", True)
+    first_window = _FakeWindow(101, 54321, first_editor, tabs=[first_tab])
+    second_window = _FakeWindow(202, 54321, second_editor, tabs=[second_tab])
+    nonblank_window = _FakeWindow(
+        303, 54321, nonblank_editor, tabs=[_FakeTab((3, 3, 3), "Note", True)]
+    )
+    multi_tab_window = _FakeWindow(404, 54321, multi_tab_editor, tabs=[multi_tab_a, multi_tab_b])
+    windows = [first_window, second_window, nonblank_window, multi_tab_window]
+    adapter = WindowsNotepadAdapter()
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: tuple(
+        _NativeNotepadWindow(window.handle, window.element_info.process_id, True)
+        for window in windows
+    )
+    adapter._desktop = lambda: _FakeDesktop(windows)
+    adapter._editor = lambda window: window.editor
+
+    candidates = adapter.list_manual_targets("computer-user")
+
+    assert [item["window_id"] for item in candidates] == [101, 202]
+    other_candidates = adapter.list_manual_targets("other-user")
+    assert other_candidates[0]["candidate_id"] != candidates[0]["candidate_id"]
+    with pytest.raises(ComputerUseError, match="computer_use_manual_target_expired_or_unowned"):
+        adapter.select_manual_target("other-user", candidates[0]["candidate_id"])
+
+    selected = adapter.select_manual_target("computer-user", candidates[1]["candidate_id"])
+    assert selected["window_id"] == 202
+    adapter._launch_notepad_process = lambda _executable: pytest.fail(
+        "a confirmed manual target should not launch another window"
+    )
+    result = adapter.open_notepad(
+        ToolContext("computer-user", "manual-target-task"), lambda _context: True
+    )
+
+    assert result["manually_selected"] is True
+    assert result["launched_by_aster"] is False
+    target = adapter._targets[result["target_id"]]
+    assert target.window_handle == 202
+    assert target.editor_runtime_id == (2, 2, 2)
+    assert first_editor.writes == []
+    assert nonblank_editor.writes == []
+    assert multi_tab_editor.writes == []
+
+
+def test_manual_selection_is_consumed_and_rejected_if_document_changes():
+    editor = _FakeEditor(runtime_id=(2, 2, 2))
+    tab = _FakeTab((2, 2, 3), "Untitled", True)
+    window = _FakeWindow(202, 54321, editor, tabs=[tab])
+    adapter = WindowsNotepadAdapter()
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: (_NativeNotepadWindow(202, 54321, True),)
+    adapter._desktop = lambda: _FakeDesktop([window])
+    adapter._editor = lambda current_window: current_window.editor
+
+    candidate = adapter.list_manual_targets("computer-user")[0]
+    adapter.select_manual_target("computer-user", candidate["candidate_id"])
+    editor.value = "user typed after selection"
+
+    with pytest.raises(ComputerUseError, match="computer_use_manual_target_changed"):
+        adapter.open_notepad(
+            ToolContext("computer-user", "manual-target-changed-task"),
+            lambda _context: True,
+        )
+    assert adapter._targets == {}
+    assert adapter._selected_manual_candidate_by_user == {}
+
+
+def test_manual_selection_is_rejected_if_the_selected_tab_changes():
+    editor = _FakeEditor(runtime_id=(2, 2, 2))
+    tab = _FakeTab((2, 2, 3), "Untitled", True)
+    window = _FakeWindow(202, 54321, editor, tabs=[tab])
+    adapter = WindowsNotepadAdapter()
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: (_NativeNotepadWindow(202, 54321, True),)
+    adapter._desktop = lambda: _FakeDesktop([window])
+    adapter._editor = lambda current_window: current_window.editor
+
+    candidate = adapter.list_manual_targets("computer-user")[0]
+    adapter.select_manual_target("computer-user", candidate["candidate_id"])
+    window.tabs = [
+        _FakeTab((2, 2, 3), "Untitled", False),
+        _FakeTab((2, 2, 4), "New tab", True),
+    ]
+
+    with pytest.raises(ComputerUseError, match="computer_use_manual_target_changed"):
+        adapter.open_notepad(
+            ToolContext("computer-user", "manual-tab-changed-task"),
+            lambda _context: True,
+        )
+    assert adapter._targets == {}
+    assert editor.writes == []
 
 
 def _desktop_adapter(target_window, other_window=None, target_runtime_id=None):

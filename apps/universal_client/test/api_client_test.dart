@@ -179,6 +179,61 @@ void main() {
   );
 
   test(
+    'manual Notepad target selection is explicit and window-scoped',
+    () async {
+      final requests = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              requests.add(options);
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: options,
+                  data: options.method == 'GET'
+                      ? {
+                          'items': [
+                            {
+                              'candidate_id': 'opaque-window-choice',
+                              'window_id': 481516,
+                              'window_title': 'Untitled - Notepad',
+                              'tab_title': 'Untitled',
+                              'tab_count': 1,
+                            },
+                          ],
+                        }
+                      : {
+                          'selected': true,
+                          'window_id': 481516,
+                          'window_title': 'Untitled - Notepad',
+                          'tab_title': 'Untitled',
+                          'expires_in_seconds': 120,
+                        },
+                ),
+              );
+            },
+          ),
+        );
+      final api = ApiClient(dio: dio);
+
+      final targets = await api.getComputerUseTargets();
+      await api.selectComputerUseTarget(targets.single.id);
+
+      expect(targets.single.windowId, 481516);
+      expect(targets.single.tabTitle, 'Untitled');
+      expect(
+        requests.first.path,
+        '/api/v1/integrations/computer-use/notepad-targets',
+      );
+      expect(
+        requests.last.path,
+        '/api/v1/integrations/computer-use/notepad-targets/opaque-window-choice/select',
+      );
+      expect(requests.last.data, {'confirm': true});
+    },
+  );
+
+  test(
     'Gmail status, consent, and authorization contracts are typed and trusted',
     () async {
       final requests = <RequestOptions>[];

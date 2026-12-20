@@ -80,6 +80,7 @@ class _WindowsComputerUseConnection extends ConsumerStatefulWidget {
 class _WindowsComputerUseConnectionState
     extends ConsumerState<_WindowsComputerUseConnection> {
   ComputerUseSession? _status;
+  List<ComputerUseTarget> _targets = const [];
   String? _message;
   bool _busy = false;
   bool _available = true;
@@ -96,6 +97,7 @@ class _WindowsComputerUseConnectionState
       if (mounted) {
         setState(() {
           _status = null;
+          _targets = const [];
           _message = 'Sign in to connect this Windows device.';
         });
       }
@@ -103,12 +105,23 @@ class _WindowsComputerUseConnectionState
     }
     try {
       final status = await api.computerUseSession();
+      List<ComputerUseTarget> targets = const [];
+      String? targetMessage;
+      if (status.active) {
+        try {
+          targets = await api.getComputerUseTargets();
+        } catch (error) {
+          targetMessage = _computerUseError(error);
+        }
+      }
       if (mounted) {
         setState(() {
           _status = status;
+          _targets = targets;
           _available = true;
           _message = status.active
-              ? 'Control is active until ${status.expiresAt?.toLocal() ?? 'session expiry'}.'
+              ? targetMessage ??
+                    'Control is active until ${status.expiresAt?.toLocal() ?? 'session expiry'}.${targets.isEmpty ? ' No blank single-tab Notepad windows are available for manual selection.' : ''}'
               : null;
         });
       }
@@ -121,6 +134,108 @@ class _WindowsComputerUseConnectionState
           _message = _computerUseError(error);
         });
       }
+    }
+  }
+
+  Future<void> _refreshTargets() async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final targets = await ref.read(apiClientProvider).getComputerUseTargets();
+      if (mounted) {
+        setState(() {
+          _targets = targets;
+          _message = targets.isEmpty
+              ? 'No blank single-tab Notepad windows are available for manual selection.'
+              : 'Found ${targets.length} blank single-tab Notepad window${targets.length == 1 ? '' : 's'}. Choose only the document you intend Aster to use.';
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = _computerUseError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _selectManualTarget() async {
+    if (_targets.isEmpty) {
+      await _refreshTargets();
+      return;
+    }
+    String? selectedId;
+    final selected = await showDialog<ComputerUseTarget>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, updateDialog) => AlertDialog(
+          title: const Text('Choose a blank Notepad document'),
+          content: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Choose one exact window. Aster lists only blank documents with at most one tab. This choice applies once and expires after two minutes. Text entry still needs a separate approval showing the exact text.',
+                ),
+                const SizedBox(height: 12),
+                RadioGroup<String>(
+                  groupValue: selectedId,
+                  onChanged: (value) => updateDialog(() => selectedId = value),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final target in _targets)
+                        RadioListTile<String>(
+                          value: target.id,
+                          title: Text(target.windowTitle),
+                          subtitle: Text(
+                            'Window ${target.windowId} · ${target.tabTitle}',
+                          ),
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: selectedId == null
+                  ? null
+                  : () => Navigator.of(context).pop(
+                      _targets.firstWhere((target) => target.id == selectedId),
+                    ),
+              child: const Text('Use this document once'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await ref.read(apiClientProvider).selectComputerUseTarget(selected.id);
+      if (mounted) {
+        setState(() {
+          _targets = const [];
+          _message =
+              'Selected window ${selected.windowId} (${selected.tabTitle}) for the next Notepad task. The selection expires in two minutes and can be used once.';
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _message = _computerUseError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -157,6 +272,7 @@ class _WindowsComputerUseConnectionState
       if (mounted) {
         setState(() {
           _status = status;
+          _targets = const [];
           _available = true;
           _message = status.active
               ? 'Notepad-only control is active for 15 minutes. Stop locally with ${status.emergencyStopHotkey}.'
@@ -180,6 +296,7 @@ class _WindowsComputerUseConnectionState
       if (mounted) {
         setState(() {
           _status = status;
+          _targets = const [];
           _message =
               'Windows control stopped. You can now use Notepad directly.';
         });
@@ -221,7 +338,7 @@ class _WindowsComputerUseConnectionState
           ),
           const SizedBox(height: 8),
           Text(
-            'Development preview for this Windows device. Aster can open and inspect Notepad. Each text entry requires a separate approval showing the exact content and the Aster-opened window. Documents stay unsaved.',
+            'Development preview for this Windows device. Aster can open and inspect Notepad. If activation is ambiguous, you can explicitly select a blank single-tab document below. Each text entry still requires separate approval of the exact content. Documents stay unsaved.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 7),
@@ -254,6 +371,15 @@ class _WindowsComputerUseConnectionState
                 OutlinedButton(
                   onPressed: _busy ? null : _disconnect,
                   child: const Text('Disconnect and take over'),
+                ),
+              if (active)
+                OutlinedButton(
+                  onPressed: _busy ? null : _selectManualTarget,
+                  child: Text(
+                    _targets.isEmpty
+                        ? 'Find blank Notepad windows'
+                        : 'Select a Notepad window manually',
+                  ),
                 ),
               TextButton(
                 onPressed: _busy ? null : _refresh,
@@ -289,6 +415,9 @@ String _computerUseError(Object error) {
     'computer_use_pywinauto_unavailable' => 'Install the optional backend dependency with uv sync --extra dev --extra windows-computer-use, then restart FastAPI.',
     'computer_use_runtime_unavailable' => 'Windows UI Automation could not initialize. Restart FastAPI in the interactive desktop session and try again.',
     'computer_use_emergency_stop_unavailable' => 'The emergency-stop shortcut could not be registered. Close any application using Ctrl+Alt+F12 and retry.',
+    'computer_use_manual_target_expired_or_unowned' => 'That manual Notepad selection expired or belongs to another signed-in user. Refresh the blank-window list and select again.',
+    'computer_use_manual_target_changed' => 'The selected Notepad window or document changed. Aster did not bind to it. Refresh the list and choose the intended blank document again.',
+    'computer_use_session_expired_or_cancelled' => 'Windows Computer Use is not active for this account. Reconnect the device before selecting a Notepad window.',
     'computer_device_owned_by_another_user' => 'This Windows device is already connected to another Aster account. Disconnect that account first.',
     _ =>
       error is DioException && error.response == null

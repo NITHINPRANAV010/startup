@@ -126,6 +126,22 @@ class ApiClient {
         _object(await _dio.delete('/api/v1/integrations/computer-use/session')),
       );
 
+  Future<List<ComputerUseTarget>> getComputerUseTargets() async {
+    final response = _object(
+      await _dio.get('/api/v1/integrations/computer-use/notepad-targets'),
+    );
+    return (response['items'] as List<Object?>? ?? const [])
+        .map((item) => ComputerUseTarget.fromJson(_asMap(item)))
+        .toList(growable: false);
+  }
+
+  Future<void> selectComputerUseTarget(String candidateId) async {
+    await _dio.post(
+      '/api/v1/integrations/computer-use/notepad-targets/$candidateId/select',
+      data: {'confirm': true},
+    );
+  }
+
   Future<TaskSnapshot> reconcileGmailSend(String taskId) async =>
       TaskSnapshot.fromJson(
         _object(await _dio.post('/api/v1/tasks/$taskId/gmail/reconcile')),
@@ -364,6 +380,31 @@ class ComputerUseSession {
         emergencyStopHotkey:
             json['emergency_stop_hotkey'] as String? ?? 'Ctrl+Alt+F12',
         expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
+      );
+}
+
+class ComputerUseTarget {
+  const ComputerUseTarget({
+    required this.id,
+    required this.windowId,
+    required this.windowTitle,
+    required this.tabTitle,
+    required this.tabCount,
+  });
+
+  final String id;
+  final int windowId;
+  final String windowTitle;
+  final String tabTitle;
+  final int tabCount;
+
+  factory ComputerUseTarget.fromJson(Map<String, Object?> json) =>
+      ComputerUseTarget(
+        id: json['candidate_id'] as String? ?? '',
+        windowId: json['window_id'] as int? ?? 0,
+        windowTitle: json['window_title'] as String? ?? 'Notepad',
+        tabTitle: json['tab_title'] as String? ?? 'Untitled document',
+        tabCount: json['tab_count'] as int? ?? 0,
       );
 }
 
