@@ -128,6 +128,43 @@ def test_registered_tool_schemas_convert_to_gemini_declarations():
     assert {item.name for item in bundle.function_declarations} == set(registry)
 
 
+def test_windows_computer_use_schemas_convert_to_gemini_declarations():
+    from google.genai import types
+
+    from aster_backend.windows_computer_use import (
+        WindowsNotepadAdapter,
+        build_windows_computer_tools,
+    )
+
+    registry = build_windows_computer_tools(WindowsNotepadAdapter(), lambda _context: True)
+    declarations = [
+        types.FunctionDeclaration(
+            name=spec.name,
+            description=spec.description,
+            parameters_json_schema=spec.input_model.model_json_schema(),
+        )
+        for spec in registry.values()
+    ]
+    bundle = types.Tool(function_declarations=declarations)
+
+    assert {item.name for item in bundle.function_declarations} == {
+        "computer_open_notepad",
+        "computer_observe_notepad",
+        "computer_prepare_notepad_text",
+    }
+    open_schema = registry["computer_open_notepad"].input_model.model_json_schema()
+    assert open_schema["type"] == "object"
+    assert open_schema["properties"]["application"]["const"] == "notepad"
+    prepare_schema = registry["computer_prepare_notepad_text"].input_model.model_json_schema()
+    assert set(prepare_schema["required"]) == {
+        "target_id",
+        "document_id",
+        "window_title",
+        "text",
+    }
+    assert prepare_schema["properties"]["application"]["default"] == "notepad"
+
+
 def test_live_gemini_mode_rejects_sqlite_before_migration():
     from aster_backend.main import create_app
 

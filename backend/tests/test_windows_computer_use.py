@@ -4,18 +4,20 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
 from aster_backend.agent import ModelTurn, ProposedToolCall
 from aster_backend.auth import Actor
 from aster_backend.config import Settings
 from aster_backend.main import create_app
-from aster_backend.models import ComputerUseSessionRecord
+from aster_backend.models import ComputerUseSessionRecord, TaskEventRecord
 from aster_backend.tools import ToolContext
 from aster_backend.windows_computer_use import (
+    NOTEPAD_AUMID,
     ComputerUseError,
     WindowsNotepadAdapter,
+    _activate_packaged_notepad_process,
     _NotepadTarget,
 )
 
@@ -264,6 +266,38 @@ def test_authenticated_computer_use_requires_connection_and_exact_approval(
     assert adapter.typed == [TEST_TEXT]
 
 
+def test_tool_selection_and_execution_failure_are_persisted_for_the_user(
+    computer_api, computer_headers
+):
+    client, app, adapter, model = computer_api
+    assert _connect(client, computer_headers).status_code == 200
+
+    def fail_to_find_window(_context, _authorization_is_active):
+        raise ComputerUseError("computer_use_new_notepad_window_unavailable")
+
+    adapter.open_notepad = fail_to_find_window
+    response = _submit(client, computer_headers)
+    assert response.status_code == 200
+    task = response.json()
+    assert task["status"] == "failed"
+    assert task["error_code"] == "computer_use_new_notepad_window_unavailable"
+    assert task["selected_tools"] == ["computer_open_notepad"]
+    assert task["steps"][0]["title"] == "Computer Open Notepad"
+    assert "computer_open_notepad" in model.available_tool_sets[0]
+
+    with app.state.session_factory() as session:
+        events = session.scalars(
+            select(TaskEventRecord)
+            .where(TaskEventRecord.task_id == task["task_id"])
+            .order_by(TaskEventRecord.sequence)
+        ).all()
+    event_types = [event.event_type for event in events]
+    assert "tool.selected" in event_types
+    assert "task.executing" in event_types
+    assert "tool.started" in event_types
+    assert event_types[-1] == "task.failed"
+
+
 def test_computer_approval_fails_if_device_grant_is_revoked(computer_api, computer_headers):
     client, app, adapter, _ = computer_api
     assert _connect(client, computer_headers).status_code == 200
@@ -377,6 +411,9 @@ class _FakeWindow:
     def window_text(self):
         return self.title
 
+    def wait(self, _state, timeout):
+        assert timeout > 0
+
     def is_visible(self):
         return self.visible
 
@@ -412,6 +449,77 @@ class _FakeDesktop:
 
     def windows(self):
         return self._windows
+
+
+def test_packaged_notepad_activation_uses_registered_aumid_and_returns_pid(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    calls = {}
+
+    class FakeIUnknown:
+        pass
+
+    class FakeActivationManager:
+        def ActivateApplication(self, app_user_model_id, arguments, options):
+            calls["activation"] = (app_user_model_id, arguments, options)
+            return (54321,)
+
+    def create_object(clsid, **kwargs):
+        calls["factory"] = (clsid, kwargs)
+        return FakeActivationManager()
+
+    fake_comtypes = ModuleType("comtypes")
+    fake_comtypes.CLSCTX_LOCAL_SERVER = 4
+    fake_comtypes.COMMETHOD = lambda *args: args
+    fake_comtypes.GUID = lambda value: value
+    fake_comtypes.IUnknown = FakeIUnknown
+    fake_client = ModuleType("comtypes.client")
+    fake_client.CreateObject = create_object
+    fake_comtypes.client = fake_client
+    monkeypatch.setitem(sys.modules, "comtypes", fake_comtypes)
+    monkeypatch.setitem(sys.modules, "comtypes.client", fake_client)
+
+    assert _activate_packaged_notepad_process() == 54321
+    assert calls["activation"] == (NOTEPAD_AUMID, "", 0)
+    assert calls["factory"][0] == "{45BA127D-10A8-46EA-8AB7-56EA9078943C}"
+    assert calls["factory"][1]["clsctx"] == 4
+
+
+def test_new_notepad_window_is_bound_to_activation_pid_and_new_handle(monkeypatch, tmp_path):
+
+    system32 = tmp_path / "System32"
+    system32.mkdir()
+    (system32 / "notepad.exe").write_bytes(b"test executable placeholder")
+    monkeypatch.setenv("WINDIR", str(tmp_path))
+
+    existing_editor = _FakeEditor(runtime_id=(9, 9, 9))
+    existing_window = _FakeWindow(101, 54321, existing_editor, title="Existing - Notepad")
+    new_editor = _FakeEditor(runtime_id=(1, 2, 3))
+    new_window = _FakeWindow(202, 54321, new_editor)
+    desktops = iter(
+        [
+            _FakeDesktop([existing_window]),
+            _FakeDesktop([existing_window, new_window]),
+        ]
+    )
+    adapter = WindowsNotepadAdapter()
+    adapter._is_windows = lambda: True
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._desktop = lambda: next(desktops)
+    adapter._launch_notepad_process = lambda _executable: 54321
+    adapter._editor = lambda window: window.editor
+    adapter._tab_snapshot = lambda _window: (0, None, None)
+
+    result = adapter.open_notepad(
+        ToolContext("computer-user", "notepad-launch-task"), lambda _context: True
+    )
+
+    assert result["launched_by_aster"] is True
+    target = adapter._targets[result["target_id"]]
+    assert target.window_handle == 202
+    assert target.process_id == 54321
+    assert existing_editor.writes == []
 
 
 def _desktop_adapter(target_window, other_window=None, target_runtime_id=None):

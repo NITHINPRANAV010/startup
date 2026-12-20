@@ -4,6 +4,32 @@ import '../../../core/models/task_models.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/surface_card.dart';
 
+String taskErrorMessage(String code) => switch (code) {
+  'gmail_send_outcome_unknown' => 'Gmail did not confirm whether the message was sent. Check the send status before considering another attempt. Aster will never resend it automatically.',
+  'tool_permission_required' => 'This action needs a permission or integration that is not enabled for your account. No action was run.',
+  'execution_outcome_unknown' => 'The Calendar result could not be confirmed. Check Google Calendar and task activity before retrying.',
+  'calendar_slot_unavailable' => 'That Calendar slot is no longer free. No event was created; request a new time.',
+  'calendar_integration_failed' => 'Google Calendar could not be checked. Review your connection and permissions, then retry.',
+  'movie_booking_outcome_unknown' => 'Aster may have confirmed this simulated booking, but could not verify the saved result. Check its persisted status before doing anything else. Aster will not repeat checkout.',
+  'movie_duplicate_action_blocked' => 'A matching movie booking was already prepared or completed for these seats. Aster blocked the duplicate.',
+  'movie_booking_budget_exceeded' => 'The selected seats exceed your stated total budget. No booking was prepared; ask Aster to find another option.',
+  'movie_booking_seats_not_adjacent' => 'The selected seats were not adjacent. No booking was prepared; ask Aster to choose another option.',
+  'browser_interrupted' => 'The backend restarted and closed this browser session. Aster did not replay the task. Review its activity, then start a new task if you still want to continue.',
+  'computer_use_notepad_activation_failed' => 'Windows could not launch Notepad through its registered app identity. No text was entered. Check that Notepad is installed, then reconnect Windows Computer Use and retry.',
+  'computer_use_notepad_launch_failed' => 'Windows could not launch a new Notepad window. No text was entered. Check Notepad and reconnect Windows Computer Use before retrying.',
+  'computer_use_new_notepad_window_unavailable' => 'Windows did not expose one unique new Notepad window for this task. No text was entered. Existing Notepad windows were left untouched. Check whether a new unsaved draft appeared before retrying.',
+  'computer_use_outcome_unknown' => 'Aster could not confirm whether the text finished entering. Inspect the new unsaved Notepad document before doing anything else. Aster will not repeat the input.',
+  'computer_use_emergency_stopped' => 'Windows control stopped. Aster did not start another computer action. Reconnect only if you want to continue.',
+  'computer_use_session_expired_or_cancelled' ||
+  'computer_use_stopped_before_input' => 'The Windows control permission expired or was cancelled before typing. No text was entered.',
+  'computer_use_target_changed' || 'computer_use_document_changed' => 'The Notepad window or selected document changed after review. Aster stopped without typing. Start a new task if you still want to prepare text.',
+  'computer_use_target_not_focused' => 'Aster could not confirm the exact Notepad window was focused. No text was entered.',
+  'computer_use_notepad_not_blank' => 'The Aster-opened Notepad document is no longer blank. Aster left its contents unchanged.',
+  'computer_use_administrator_not_allowed' => 'For safety, Windows Computer Use must run as a normal user. Restart FastAPI without Administrator privileges.',
+  _ =>
+    'Task stopped ($code). Review its activity and refresh backend state before trying again.',
+};
+
 class TaskPlanCard extends StatelessWidget {
   const TaskPlanCard({required this.steps, this.simulated = false, super.key});
 

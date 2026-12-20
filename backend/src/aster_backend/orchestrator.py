@@ -347,6 +347,22 @@ def start_task(
                 spec = registry.get(call.name)
                 if spec is None:
                     raise ValueError("unknown_tool")
+                if spec.name not in selected_names:
+                    selected_names.append(spec.name)
+                task.selected_tools = list(selected_names)
+                task.plan = [
+                    {
+                        "title": name.replace("_", " ").title(),
+                        "detail": registry[name].description,
+                    }
+                    for name in selected_names
+                ]
+                append_event(
+                    session,
+                    task,
+                    "tool.selected",
+                    {"tool": spec.name, "risk": spec.risk},
+                )
                 if not spec.simulated and model.mode != "live":
                     if spec.name.startswith("calendar_"):
                         raise ValueError("real_calendar_requires_live_planner")
@@ -385,6 +401,8 @@ def start_task(
                 if (
                     spec.risk == "read" or (spec.risk == "low" and not spec.requires_approval)
                 ) and not read_executed:
+                    task.status = "executing"
+                    append_event(session, task, "task.executing", {"tool": spec.name})
                     append_event(
                         session,
                         task,
@@ -423,7 +441,6 @@ def start_task(
                     task.simulated = (
                         task.simulated or spec.simulated or result.get("simulated") is True
                     )
-                    selected_names.append(spec.name)
                     observations.append({"tool": spec.name, "result": result})
                     if spec.contains_user_content:
                         private_content_seen = True
@@ -451,15 +468,20 @@ def start_task(
                         append_event(session, task, "task.completed", task.result)
                         return task_snapshot(session, task, settings)
                     read_executed = True
+                    task.status = "planning"
+                    append_event(
+                        session,
+                        task,
+                        "task.planning",
+                        {"status": "planning", "after_tool": spec.name},
+                    )
                     break
                 if spec.requires_approval:
                     proposed_calls.append((spec, arguments))
-                    selected_names.append(spec.name)
                     break
                 if spec.risk != "read":
                     # No write action may bypass the approval policy.
                     proposed_calls.append((spec, arguments))
-                    selected_names.append(spec.name)
                     break
             if proposed_calls:
                 break

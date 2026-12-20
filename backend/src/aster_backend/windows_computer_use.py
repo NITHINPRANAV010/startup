@@ -43,6 +43,69 @@ class ComputerUseError(ValueError):
     """Safe, user-displayable local Computer Use failure code."""
 
 
+NOTEPAD_AUMID = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+_APPLICATION_ACTIVATION_MANAGER_CLSID = "{45BA127D-10A8-46EA-8AB7-56EA9078943C}"
+_APPLICATION_ACTIVATION_MANAGER_IID = "{2E941141-7F97-4756-BA1D-9DECDE894A3D}"
+
+
+class _PackagedNotepadUnavailable(Exception):
+    """The packaged Notepad AUMID is not registered, so use classic Notepad."""
+
+
+def _activate_packaged_notepad_process() -> int:
+    """Activate packaged Notepad and return the process ID of the app instance."""
+    try:
+        from ctypes import POINTER, c_long, c_ulong, c_wchar_p
+
+        from comtypes import CLSCTX_LOCAL_SERVER, COMMETHOD, GUID, IUnknown
+        from comtypes.client import CreateObject
+    except ImportError as exc:
+        raise _PackagedNotepadUnavailable from exc
+
+    class IApplicationActivationManager(IUnknown):
+        _iid_ = GUID(_APPLICATION_ACTIVATION_MANAGER_IID)
+        _methods_ = [
+            COMMETHOD(
+                [],
+                c_long,
+                "ActivateApplication",
+                (["in"], c_wchar_p, "app_user_model_id"),
+                (["in"], c_wchar_p, "arguments"),
+                (["in"], c_ulong, "options"),
+                (["out"], POINTER(c_ulong), "process_id"),
+            )
+        ]
+
+    try:
+        manager = CreateObject(
+            _APPLICATION_ACTIVATION_MANAGER_CLSID,
+            interface=IApplicationActivationManager,
+            clsctx=CLSCTX_LOCAL_SERVER,
+        )
+        process_id = manager.ActivateApplication(NOTEPAD_AUMID, "", 0)
+    except Exception as exc:
+        raw_hresult = getattr(exc, "hresult", None)
+        if raw_hresult is None and exc.args:
+            raw_hresult = exc.args[0]
+        try:
+            hresult = int(raw_hresult) & 0xFFFFFFFF
+        except (TypeError, ValueError):
+            hresult = None
+        if hresult in {0x80070002, 0x80070490, 0x80040154}:
+            raise _PackagedNotepadUnavailable from exc
+        raise ComputerUseError("computer_use_notepad_activation_failed") from exc
+
+    if isinstance(process_id, tuple) and len(process_id) == 1:
+        process_id = process_id[0]
+    try:
+        process_id = int(process_id)
+    except (TypeError, ValueError) as exc:
+        raise ComputerUseError("computer_use_notepad_activation_failed") from exc
+    if process_id <= 0:
+        raise ComputerUseError("computer_use_notepad_activation_failed")
+    return process_id
+
+
 @dataclass(frozen=True)
 class _NotepadTarget:
     target_id: str
@@ -299,6 +362,20 @@ class WindowsNotepadAdapter:
         finally:
             self._action_lock.release()
 
+    @staticmethod
+    def _launch_notepad_process(executable: Path) -> int:
+        try:
+            return _activate_packaged_notepad_process()
+        except _PackagedNotepadUnavailable:
+            try:
+                from pywinauto.application import Application
+            except ImportError as exc:
+                raise ComputerUseError("computer_use_pywinauto_unavailable") from exc
+            try:
+                return Application(backend="uia").start(str(executable)).process
+            except Exception as exc:
+                raise ComputerUseError("computer_use_notepad_launch_failed") from exc
+
     def _open_notepad_locked(
         self,
         context: ToolContext,
@@ -311,15 +388,14 @@ class WindowsNotepadAdapter:
                 for target in self._targets.values()
             ):
                 raise ComputerUseError("computer_use_task_target_exists")
-        try:
-            from pywinauto.application import Application
-        except ImportError as exc:
-            raise ComputerUseError("computer_use_pywinauto_unavailable") from exc
         executable = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad.exe"
         if not executable.is_file():
             raise ComputerUseError("computer_use_notepad_not_found")
         preexisting_handles = {int(window.handle) for window in self._desktop().windows()}
-        application = Application(backend="uia").start(str(executable))
+        # Windows can redirect this executable to the packaged Notepad app.
+        # The activation manager supplies that app instance's PID so the
+        # subsequent new-window check remains bound to the actual UIA process.
+        process_id = self._launch_notepad_process(executable)
         deadline = time.monotonic() + 10
         candidates = []
         while time.monotonic() < deadline:
@@ -331,7 +407,7 @@ class WindowsNotepadAdapter:
                 window
                 for window in self._desktop().windows()
                 if "notepad" in (window.window_text() or "").casefold()
-                and getattr(window.element_info, "process_id", None) == application.process
+                and getattr(window.element_info, "process_id", None) == process_id
                 and int(window.handle) not in preexisting_handles
             ]
             if candidates:
@@ -365,7 +441,7 @@ class WindowsNotepadAdapter:
             document_id=document_id,
             user_id=context.user_id,
             task_id=context.task_id,
-            process_id=int(application.process),
+            process_id=int(process_id),
             window_handle=int(window.handle),
             window_title=title,
             editor_runtime_id=self._editor_runtime_id(editor),

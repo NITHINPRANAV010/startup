@@ -26,6 +26,19 @@ Widget _testApp() => ProviderScope(
 );
 
 void main() {
+  test('Computer Use failures explain safe recovery', () {
+    final message = taskErrorMessage(
+      'computer_use_new_notepad_window_unavailable',
+    );
+    expect(message, contains('No text was entered'));
+    expect(message, contains('Existing Notepad windows were left untouched'));
+    expect(message, contains('new unsaved draft'));
+    expect(
+      taskErrorMessage('computer_use_notepad_activation_failed'),
+      contains('No text was entered'),
+    );
+  });
+
   testWidgets(
     'mobile browser preview shows real activity and control actions',
     (tester) async {

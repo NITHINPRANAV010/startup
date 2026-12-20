@@ -33,6 +33,12 @@ The exact manual command is `Open Notepad and write a short introduction about A
 
 Use the built-in Microsoft UI Automation API through the optional `pywinauto` package's `uia` backend. Keep it as an independent adapter so another orchestrator can use it later without changing device control. Its exact license, maintenance, dependency, and ARM64 assessment is in [FRAMEWORK_EVALUATION_MILESTONE7.md](FRAMEWORK_EVALUATION_MILESTONE7.md).
 
+On Windows builds where `C:\Windows\System32\notepad.exe` redirects to the packaged Store app, launch Notepad with `IApplicationActivationManager::ActivateApplication` using the installed app's AUMID. Use the returned app-instance process ID and accept only one newly observed UIA window from that process. The existing-window exclusion remains mandatory. If activation or unique-window matching fails, stop without typing. This prevents the shell alias launcher PID from being mistaken for the UIA window process.
+
+The orchestrator records `tool.selected` before permission validation and records `task.executing` immediately before a read/low-risk tool handler. It persists selected tools and their descriptions before execution, then returns to planning after a verified observation. This keeps failures after Gemini tool selection visible in both task state and activity history.
+
+The prior manual failure was after Gemini selected `computer_open_notepad`. PostgreSQL contained Gemini usage and `tool.started` records, and the user's Notepad grant was valid at task creation. The adapter then failed its unique-new-window check because the shell alias launcher process ID did not identify the packaged Notepad UIA window. The old task snapshot also omitted the selected tool because that field was only stored after a handler succeeded. Both defects are covered by regression tests. A backend restart intentionally leaves device control disconnected, so the user must reconnect it in Integrations before retesting.
+
 WinApp CLI may be used locally to inspect controls during development. It is not a runtime dependency and is not called by the model. FlaUI remains a possible future implementation if a separate .NET device worker is justified. Direct COM/UIA calls are an alternative, with substantially more interop code. WSL is not used for local native UIA.
 
 ## Install and launch for manual acceptance
