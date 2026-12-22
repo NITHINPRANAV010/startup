@@ -1,4 +1,5 @@
 import hashlib
+import threading
 import time
 from types import SimpleNamespace
 
@@ -439,7 +440,11 @@ class _FakeStop:
 
 class _FakeEditor:
     def __init__(self, runtime_id=(1, 2, 3)):
-        self.element_info = SimpleNamespace(runtime_id=runtime_id)
+        self.element_info = SimpleNamespace(
+            runtime_id=runtime_id,
+            class_name="Edit",
+            control_type="Edit",
+        )
         self.value = ""
         self.focused = False
         self.writes = []
@@ -465,6 +470,42 @@ class _FakeEditor:
     def set_edit_text(self, text):
         self.value = text
         self.writes.append(text)
+
+
+class _FakeValuePattern:
+    def __init__(self, value="", read_only=False):
+        self.CurrentValue = value
+        self.CurrentIsReadOnly = read_only
+        self.writes = []
+
+    def SetValue(self, text):
+        if self.CurrentIsReadOnly:
+            raise RuntimeError("value pattern is read only")
+        self.CurrentValue = text
+        self.writes.append(text)
+
+
+class _FakeDocumentEditor:
+    def __init__(self, runtime_id=(7, 8, 9), read_only=False):
+        self.element_info = SimpleNamespace(
+            runtime_id=runtime_id,
+            class_name="RichEditD2DPT",
+            control_type="Document",
+        )
+        self.iface_value = _FakeValuePattern(read_only=read_only)
+        self.focused = False
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def has_keyboard_focus(self):
+        return self.focused
+
+    def set_focus(self):
+        self.focused = True
 
 
 class _FakeWindow:
@@ -494,7 +535,9 @@ class _FakeWindow:
         return self.enabled
 
     def descendants(self, *, control_type):
-        return [self.editor] if control_type == "Edit" else self.tabs
+        if control_type == self.editor.element_info.control_type:
+            return [self.editor]
+        return self.tabs if control_type == "TabItem" else []
 
     def set_focus(self):
         self.foreground = self.handle
@@ -527,6 +570,40 @@ class _FakeDesktop:
 
     def window(self, *, handle):
         return self._by_handle[handle]
+
+
+def test_packaged_notepad_document_uses_uia_value_pattern_for_readback_and_exact_text():
+    editor = _FakeDocumentEditor()
+    window = _FakeWindow(202, 54321, editor)
+    adapter = WindowsNotepadAdapter()
+
+    selected = adapter._editor(window)
+    assert selected is editor
+    assert WindowsNotepadAdapter._read_text(selected) == ""
+
+    result = adapter._bind_task_target(
+        context=ToolContext("computer-user", "packaged-document-task"),
+        window=window,
+        process_id=54321,
+        editor=selected,
+        manually_selected=False,
+    )
+    assert result["control_types"] == ["Document"]
+
+    WindowsNotepadAdapter._write_text(selected, TEST_TEXT)
+
+    assert editor.iface_value.writes == [TEST_TEXT]
+    assert WindowsNotepadAdapter._read_text(selected) == TEST_TEXT
+
+
+def test_packaged_notepad_read_only_document_is_rejected_before_writing():
+    editor = _FakeDocumentEditor(read_only=True)
+    window = _FakeWindow(202, 54321, editor)
+
+    with pytest.raises(ComputerUseError, match="computer_use_notepad_editor_read_only"):
+        WindowsNotepadAdapter._editor(window)
+
+    assert editor.iface_value.writes == []
 
 
 def test_packaged_notepad_activation_uses_registered_aumid_and_returns_pid(monkeypatch):
@@ -712,6 +789,74 @@ def test_manual_target_selection_is_user_bound_blank_and_single_use():
     assert first_editor.writes == []
     assert nonblank_editor.writes == []
     assert multi_tab_editor.writes == []
+
+
+def test_independent_executor_observes_approves_and_writes_only_selected_document():
+    selected_editor = _FakeEditor(runtime_id=(1, 2, 3))
+    unrelated_editor = _FakeEditor(runtime_id=(9, 8, 7))
+    selected_window = _FakeWindow(
+        101,
+        54321,
+        selected_editor,
+        tabs=[_FakeTab((1, 1, 1), "Untitled", True)],
+    )
+    unrelated_window = _FakeWindow(
+        202,
+        54321,
+        unrelated_editor,
+        title="Unrelated - Notepad",
+        tabs=[_FakeTab((2, 2, 2), "Untitled", True)],
+    )
+    windows = [selected_window, unrelated_window]
+    adapter = WindowsNotepadAdapter()
+    adapter.emergency_stop = _FakeStop(stopped=False)
+    adapter._native_notepad_windows = lambda: tuple(
+        _NativeNotepadWindow(window.handle, window.element_info.process_id, True)
+        for window in windows
+    )
+    uia_call_thread_ids = []
+
+    def desktop_on_executor_thread():
+        uia_call_thread_ids.append(threading.get_ident())
+        return _FakeDesktop(windows)
+
+    adapter._desktop = desktop_on_executor_thread
+    adapter._editor = lambda window: window.editor
+    adapter._foreground_handle = lambda: selected_window.handle
+    caller_thread_id = threading.get_ident()
+    context = ToolContext("computer-user", "independent-notepad-task")
+
+    try:
+        candidates = adapter.list_manual_targets("computer-user")
+        assert {item["window_id"] for item in candidates} == {101, 202}
+        selected = adapter.select_manual_target(
+            "computer-user",
+            next(item["candidate_id"] for item in candidates if item["window_id"] == 101),
+        )
+        assert selected["selected"] is True
+        opened = adapter.open_notepad(context, lambda _context: True)
+        observed = adapter.observe_notepad(opened["target_id"], opened["document_id"], context)
+        assert observed["document_blank"] is True
+
+        result = adapter.prepare_text(
+            target_id=opened["target_id"],
+            document_id=opened["document_id"],
+            window_title=opened["window_title"],
+            text=TEST_TEXT,
+            context=context,
+            authorization_is_active=lambda _context: True,
+        )
+
+        assert result["verified"] is True
+        assert result["saved"] is False
+        assert selected_editor.value == TEST_TEXT
+        assert unrelated_editor.value == ""
+        assert unrelated_editor.writes == []
+        assert len(set(uia_call_thread_ids)) == 1
+        assert uia_call_thread_ids[0] == adapter._uia_executor.thread_id
+        assert uia_call_thread_ids[0] != caller_thread_id
+    finally:
+        adapter._uia_executor.close()
 
 
 def test_manual_selection_is_consumed_and_rejected_if_document_changes():

@@ -237,7 +237,11 @@ def create_app(
                     await payload_cleaner
                 except asyncio.CancelledError:
                     pass
-            app.state.computer_use_adapter.deactivate_control()
+            close_computer_adapter = getattr(app.state.computer_use_adapter, "close", None)
+            if callable(close_computer_adapter):
+                close_computer_adapter()
+            else:
+                app.state.computer_use_adapter.deactivate_control()
             if owns_engine:
                 engine.dispose()
 

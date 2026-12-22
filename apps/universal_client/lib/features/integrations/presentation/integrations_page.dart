@@ -413,6 +413,8 @@ String _computerUseError(Object error) {
     'computer_use_windows_only' => 'This backend is not running on Windows, so it cannot control this device.',
     'computer_use_administrator_not_allowed' => 'For safety, Windows Computer Use must run without Administrator privileges. Restart FastAPI as a normal user.',
     'computer_use_pywinauto_unavailable' => 'Install the optional backend dependency with uv sync --extra dev --extra windows-computer-use, then restart FastAPI.',
+    'computer_use_notepad_editor_unavailable' => 'Aster could not identify one editable document in this Notepad window. No text was entered. Keep the window open and reconnect the device before retrying.',
+    'computer_use_notepad_editor_read_only' => 'The selected Notepad document is read-only. Aster did not enter any text.',
     'computer_use_runtime_unavailable' => 'Windows UI Automation could not initialize. Restart FastAPI in the interactive desktop session and try again.',
     'computer_use_emergency_stop_unavailable' => 'The emergency-stop shortcut could not be registered. Close any application using Ctrl+Alt+F12 and retry.',
     'computer_use_manual_target_expired_or_unowned' => 'That manual Notepad selection expired or belongs to another signed-in user. Refresh the blank-window list and select again.',

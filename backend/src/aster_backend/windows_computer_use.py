@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -17,6 +18,10 @@ from uuid import uuid4
 from pydantic import Field
 
 from aster_backend.tools import ToolContext, ToolInput, ToolSpec
+from aster_backend.windows_executor import (
+    WindowsUiAutomationExecutor,
+    WindowsUiAutomationExecutorError,
+)
 
 EMERGENCY_STOP_HOTKEY = "Ctrl+Alt+F12"
 
@@ -50,6 +55,19 @@ _APPLICATION_ACTIVATION_MANAGER_IID = "{2E941141-7F97-4756-BA1D-9DECDE894A3D}"
 
 class _PackagedNotepadUnavailable(Exception):
     """The packaged Notepad AUMID is not registered, so use classic Notepad."""
+
+
+def _uia_thread(method):
+    """Keep production UI Automation calls on the adapter's stable MTA thread."""
+
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        try:
+            return self._uia_executor.execute(lambda: method(self, *args, **kwargs))
+        except WindowsUiAutomationExecutorError as exc:
+            raise ComputerUseError("computer_use_uia_initialization_failed") from exc
+
+    return run
 
 
 def _activate_packaged_notepad_process() -> int:
@@ -260,6 +278,7 @@ class WindowsNotepadAdapter:
         self._manual_candidates: dict[str, _ManualNotepadCandidate] = {}
         self._selected_manual_candidate_by_user: dict[str, str] = {}
         self._targets_lock = threading.RLock()
+        self._uia_executor = WindowsUiAutomationExecutor()
         self.emergency_stop = WindowsEmergencyStop(self._invalidate_targets)
 
     def _invalidate_targets(self) -> None:
@@ -298,6 +317,20 @@ class WindowsNotepadAdapter:
     def activate_control(self) -> None:
         self.emergency_stop.activate()
 
+    def close(self) -> None:
+        """Clear local control state and stop the UIA worker during shutdown."""
+        try:
+            self.deactivate_control()
+        finally:
+            self._uia_executor.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @_uia_thread
     def validate_runtime(self) -> None:
         if not self._is_windows():
             raise ComputerUseError("computer_use_windows_only")
@@ -327,22 +360,62 @@ class WindowsNotepadAdapter:
 
     @staticmethod
     def _editor(window):
-        editors = [
-            control
-            for control in window.descendants(control_type="Edit")
-            if control.is_visible() and control.is_enabled()
-        ]
+        editors = []
+        for control_type, accepted_classes in (
+            ("Edit", {"edit"}),
+            ("Document", {"richeditd2dpt"}),
+        ):
+            for control in window.descendants(control_type=control_type):
+                class_name = str(getattr(control.element_info, "class_name", "") or "")
+                if (
+                    class_name.casefold() in accepted_classes
+                    and control.is_visible()
+                    and control.is_enabled()
+                ):
+                    editors.append(control)
         if len(editors) != 1:
             raise ComputerUseError("computer_use_notepad_editor_unavailable")
-        return editors[0]
+        editor = editors[0]
+        if str(getattr(editor.element_info, "class_name", "")).casefold() == "richeditd2dpt":
+            try:
+                if editor.iface_value.CurrentIsReadOnly:
+                    raise ComputerUseError("computer_use_notepad_editor_read_only")
+            except ComputerUseError:
+                raise
+            except Exception as exc:
+                raise ComputerUseError("computer_use_notepad_editor_unavailable") from exc
+        return editor
+
+    @staticmethod
+    def _control_type(editor) -> str:
+        return str(getattr(editor.element_info, "control_type", "Edit") or "Edit")
 
     @staticmethod
     def _read_text(editor) -> str:
         try:
-            value = editor.get_value()
+            value = editor.iface_value.CurrentValue
         except Exception:
-            value = editor.window_text()
+            try:
+                value = editor.get_value()
+            except Exception:
+                value = editor.window_text()
         return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _write_text(editor, text: str) -> None:
+        setter = getattr(editor, "set_edit_text", None)
+        if callable(setter):
+            setter(text)
+            return
+        try:
+            value_pattern = editor.iface_value
+            if value_pattern.CurrentIsReadOnly:
+                raise ComputerUseError("computer_use_notepad_editor_read_only")
+            value_pattern.SetValue(text)
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            raise ComputerUseError("computer_use_outcome_unknown") from exc
 
     @staticmethod
     def _editor_runtime_id(editor) -> tuple[int, ...]:
@@ -432,6 +505,7 @@ class WindowsNotepadAdapter:
             raise ComputerUseError("computer_use_window_enumeration_failed")
         return tuple(windows)
 
+    @_uia_thread
     def open_notepad(
         self,
         context: ToolContext,
@@ -478,6 +552,7 @@ class WindowsNotepadAdapter:
             raise ComputerUseError("computer_use_target_changed")
         return window
 
+    @_uia_thread
     def list_manual_targets(self, user_id: str) -> list[dict[str, object]]:
         """List only blank, single-document Notepad windows for explicit user choice."""
         if not self.control_active:
@@ -533,6 +608,7 @@ class WindowsNotepadAdapter:
             for candidate in candidates
         ]
 
+    @_uia_thread
     def select_manual_target(self, user_id: str, candidate_id: str) -> dict[str, object]:
         """Record one explicit, short-lived selection after rechecking blank state."""
         self._prune_targets()
@@ -609,7 +685,7 @@ class WindowsNotepadAdapter:
             "document_blank": True,
             "launched_by_aster": not manually_selected,
             "manually_selected": manually_selected,
-            "control_types": ["Edit"],
+            "control_types": [self._control_type(editor)],
             "simulated": False,
         }
 
@@ -826,6 +902,7 @@ class WindowsNotepadAdapter:
             raise ComputerUseError("computer_use_document_changed")
         return target, window, editor
 
+    @_uia_thread
     def observe_notepad(self, target_id: str, document_id: str, context: ToolContext) -> dict:
         if not self.control_active:
             raise ComputerUseError("computer_use_emergency_stopped")
@@ -837,13 +914,14 @@ class WindowsNotepadAdapter:
             "target_id": target.target_id,
             "document_id": target.document_id,
             "window_title": target.window_title,
-            "control_types": ["Edit"],
+            "control_types": [self._control_type(editor)],
             "document_blank": text == "",
             "character_count": len(text),
             "focused": self._foreground_handle() == int(window.handle),
             "simulated": False,
         }
 
+    @_uia_thread
     def prepare_text(
         self,
         *,
@@ -887,7 +965,7 @@ class WindowsNotepadAdapter:
             if not self.control_active or not authorization_is_active(context):
                 raise ComputerUseError("computer_use_stopped_before_input")
             try:
-                current_editor.set_edit_text(text)
+                self._write_text(current_editor, text)
             except Exception as exc:
                 raise ComputerUseError("computer_use_outcome_unknown") from exc
             deadline = time.monotonic() + 5
