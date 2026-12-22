@@ -666,15 +666,19 @@ class WindowsNotepadAdapter:
         # before snapshot from EnumWindows so a late UIA result cannot make an
         # older Notepad window look newly launched by this task.
         preexisting_handles = {window.handle for window in self._native_notepad_windows()}
-        # Windows can redirect this executable to the packaged Notepad app.
-        # The activation manager supplies that app instance's PID so the
-        # subsequent new-window check remains bound to the actual UIA process.
-        process_id = self._launch_notepad_process(executable)
+        # The activation manager's returned PID can be a short-lived activation
+        # broker. Packaged Notepad may create its HWND in a different, already
+        # running Notepad process. Use activation only to request the launch.
+        # The unique native HWND delta below is the candidate, and its own PID
+        # must then agree with UI Automation for that exact HWND.
+        self._launch_notepad_process(executable)
         deadline = time.monotonic() + 10
         candidate_handles: list[int] = []
         stable_candidate_handle: int | None = None
+        stable_candidate_process_id: int | None = None
         candidate_seen_at: float | None = None
         window = None
+        candidate_process_id: int | None = None
         while time.monotonic() < deadline:
             if not self.control_active:
                 raise ComputerUseError("computer_use_emergency_stopped")
@@ -683,16 +687,30 @@ class WindowsNotepadAdapter:
             candidate_handles = [
                 item.handle
                 for item in self._native_notepad_windows()
-                if item.visible
-                and item.process_id == process_id
-                and item.handle not in preexisting_handles
+                if item.visible and item.handle not in preexisting_handles
             ]
             if len(candidate_handles) > 1:
                 raise ComputerUseError("computer_use_new_notepad_window_ambiguous")
             if len(candidate_handles) == 1:
                 current_handle = candidate_handles[0]
-                if current_handle != stable_candidate_handle:
+                current_candidates = [
+                    item
+                    for item in self._native_notepad_windows()
+                    if item.visible and item.handle == current_handle
+                ]
+                if len(current_candidates) != 1:
+                    stable_candidate_handle = None
+                    stable_candidate_process_id = None
+                    candidate_seen_at = None
+                    time.sleep(0.1)
+                    continue
+                current_process_id = current_candidates[0].process_id
+                if (
+                    current_handle != stable_candidate_handle
+                    or current_process_id != stable_candidate_process_id
+                ):
                     stable_candidate_handle = current_handle
+                    stable_candidate_process_id = current_process_id
                     candidate_seen_at = time.monotonic()
                 elif (
                     candidate_seen_at is not None
@@ -704,18 +722,25 @@ class WindowsNotepadAdapter:
                         window_spec = self._desktop().window(handle=current_handle)
                         window_spec.wait("visible enabled", timeout=0.2)
                         window = window_spec.wrapper_object()
+                        candidate_process_id = current_process_id
                         latest = [
-                            item.handle
+                            item
                             for item in self._native_notepad_windows()
-                            if item.visible
-                            and item.process_id == process_id
-                            and item.handle not in preexisting_handles
+                            if item.visible and item.handle not in preexisting_handles
                         ]
                         if len(latest) > 1:
                             raise ComputerUseError("computer_use_new_notepad_window_ambiguous")
-                        if latest != [current_handle]:
+                        if latest != [
+                            _NativeNotepadWindow(
+                                handle=current_handle,
+                                process_id=current_process_id,
+                                visible=True,
+                            )
+                        ]:
                             window = None
+                            candidate_process_id = None
                             stable_candidate_handle = None
+                            stable_candidate_process_id = None
                             candidate_seen_at = None
                     except ComputerUseError:
                         raise
@@ -723,6 +748,7 @@ class WindowsNotepadAdapter:
                         window = None
             else:
                 stable_candidate_handle = None
+                stable_candidate_process_id = None
                 candidate_seen_at = None
             if window is not None:
                 break
@@ -732,7 +758,10 @@ class WindowsNotepadAdapter:
         try:
             if int(window.handle) != candidate_handles[0]:
                 raise ComputerUseError("computer_use_target_changed")
-            if int(getattr(window.element_info, "process_id", -1)) != process_id:
+            if (
+                candidate_process_id is None
+                or int(getattr(window.element_info, "process_id", -1)) != candidate_process_id
+            ):
                 raise ComputerUseError("computer_use_target_changed")
             window.wait("visible enabled", timeout=3)
             editor = self._editor(window)
@@ -748,7 +777,7 @@ class WindowsNotepadAdapter:
         return self._bind_task_target(
             context=context,
             window=window,
-            process_id=process_id,
+            process_id=candidate_process_id,
             editor=editor,
             manually_selected=False,
         )

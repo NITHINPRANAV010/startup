@@ -564,7 +564,9 @@ def test_packaged_notepad_activation_uses_registered_aumid_and_returns_pid(monke
     assert calls["factory"][1]["clsctx"] == 4
 
 
-def test_new_notepad_window_uses_native_delta_when_uia_list_lags(monkeypatch, tmp_path):
+def test_new_notepad_window_uses_native_delta_when_uia_lags_and_activation_pid_is_transient(
+    monkeypatch, tmp_path
+):
 
     system32 = tmp_path / "System32"
     system32.mkdir()
@@ -574,14 +576,16 @@ def test_new_notepad_window_uses_native_delta_when_uia_list_lags(monkeypatch, tm
     existing_editor = _FakeEditor(runtime_id=(9, 9, 9))
     existing_window = _FakeWindow(101, 54321, existing_editor, title="Existing - Notepad")
     new_editor = _FakeEditor(runtime_id=(1, 2, 3))
-    new_window = _FakeWindow(202, 54321, new_editor)
+    # Packaged-app activation can return a broker PID that is not the process
+    # owning the new Notepad HWND.
+    new_window = _FakeWindow(202, 98765, new_editor)
     # UIA's desktop list has not exposed HWND 202 yet, while direct lookup by
     # the native HWND already resolves the exact newly-created window.
     desktop = _FakeDesktop([existing_window], resolvable_windows=[existing_window, new_window])
     before_snapshot = (_NativeNotepadWindow(101, 54321, True),)
     after_snapshot = (
         _NativeNotepadWindow(101, 54321, True),
-        _NativeNotepadWindow(202, 54321, True),
+        _NativeNotepadWindow(202, 98765, True),
     )
     snapshots = 0
 
@@ -606,7 +610,7 @@ def test_new_notepad_window_uses_native_delta_when_uia_list_lags(monkeypatch, tm
     assert result["launched_by_aster"] is True
     target = adapter._targets[result["target_id"]]
     assert target.window_handle == 202
-    assert target.process_id == 54321
+    assert target.process_id == 98765
     assert existing_editor.writes == []
 
 
@@ -620,7 +624,7 @@ def test_multiple_new_native_notepad_windows_fail_closed_without_selecting_first
 
     existing = _NativeNotepadWindow(101, 54321, True)
     added_a = _NativeNotepadWindow(202, 54321, True)
-    added_b = _NativeNotepadWindow(303, 54321, True)
+    added_b = _NativeNotepadWindow(303, 98765, True)
     snapshots = iter([(existing,), (existing, added_a, added_b)])
     adapter = WindowsNotepadAdapter()
     adapter._is_windows = lambda: True
@@ -635,7 +639,7 @@ def test_multiple_new_native_notepad_windows_fail_closed_without_selecting_first
     assert adapter._targets == {}
 
 
-def test_existing_window_returned_by_reused_process_is_not_treated_as_new(monkeypatch, tmp_path):
+def test_existing_window_without_new_native_handle_is_never_rebound(monkeypatch, tmp_path):
     system32 = tmp_path / "System32"
     system32.mkdir()
     (system32 / "notepad.exe").write_bytes(b"test executable placeholder")
