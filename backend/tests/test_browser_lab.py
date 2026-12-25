@@ -281,8 +281,9 @@ def test_external_and_unobserved_destination_is_rejected():
     )
 
 
+@pytest.mark.parametrize("visible", [False, True])
 def test_authenticated_task_selects_controlled_browser_and_persists_page_evidence(
-    api, auth_headers
+    api, auth_headers, visible
 ):
     from sqlalchemy import select
 
@@ -290,6 +291,7 @@ def test_authenticated_task_selects_controlled_browser_and_persists_page_evidenc
 
     client, app, _ = api
     app.state.settings.enable_controlled_browser = True
+    app.state.settings.controlled_browser_visible = visible
 
     class IntegratedModel:
         mode = "live"

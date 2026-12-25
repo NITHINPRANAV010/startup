@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     gmail_content_to_gemini_enabled: bool = False
     gmail_send_enabled: bool = False
     enable_controlled_browser: bool = False
+    controlled_browser_visible: bool = False
     enable_windows_computer_use: bool = False
     computer_use_device_id: str = "local-windows-device"
     gmail_synthetic_test_only: bool = True

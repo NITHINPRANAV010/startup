@@ -361,6 +361,7 @@ def _browser_context(actor: Actor, request: Request, session: Session, registry)
                 handoffs=request.app.state.browser_handoffs,
                 owner_id=actor.user_id,
                 task_id=task.id,
+                visible=request.app.state.settings.controlled_browser_visible,
                 timeout_seconds=90,
             )
         finally:

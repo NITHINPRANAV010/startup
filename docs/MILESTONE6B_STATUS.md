@@ -26,3 +26,11 @@ Connectivity regression fixed: when a signed-in account had no selected task yet
 ## Local preview
 
 Start FastAPI with `ENABLE_CONTROLLED_BROWSER=true` and `PLAYWRIGHT_BROWSERS_PATH` pointing to `backend/data/playwright-browsers`. Start the existing Flutter Web preview with the public Supabase settings already used by this development checkout. Sign in and ask Aster to find information on the controlled test site. The live page title, current fixture URL, actual captured frames, highlighted interactions, and event timeline appear in the Browser workspace. On desktop it appears beside the assistant; on mobile expand **Live browser workspace**.
+
+## Visible Windows browser verification in progress
+
+The controlled research task supports CONTROLLED_BROWSER_VISIBLE=true, which starts Chromium visibly with its sandbox requested. The local setting is enabled. The authenticated task regression exercises both headed and headless modes using the existing site and verifies page-observation records. Manual confirmation of the live application, event stream, pause, resume and stop remains pending. Public websites remain disabled.
+
+A bounded test used the current restricted command process, confirmed to have an AppContainer token. That process could read the project environment file and list the user profile. TCP connection attempts to localhost and the metadata address did not connect, but the outcome does not establish a comprehensive egress policy. Chromium launch with its sandbox enabled failed when its crash server failed to launch after a named-pipe error. These observations describe this particular container configuration, not every possible AppContainer policy. A suitable independent filesystem and network boundary is not yet verified.
+
+If a separately configured Windows AppContainer cannot satisfy those requirements, a dedicated remote virtual machine with independently enforced egress and short-lived browser sessions is an alternative to evaluate before implementation. The deferred WSL worker remains disabled.

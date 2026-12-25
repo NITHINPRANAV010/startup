@@ -70,7 +70,10 @@ class FinishResearch(BaseModel):
 class ControlledBrowser:
     """A fresh Chromium context restricted to locally fulfilled fixture pages."""
 
-    def __init__(self, fixture_dir: Path, *, storage_state: dict | None = None):
+    def __init__(
+        self, fixture_dir: Path, *, storage_state: dict | None = None, visible: bool = False
+    ):
+        self.visible = visible
         self.fixture_dir = fixture_dir
         self.storage_state_value = storage_state
         self._playwright = None
@@ -82,7 +85,9 @@ class ControlledBrowser:
     def __enter__(self):
         self._playwright = sync_playwright().start()
         try:
-            self._browser = self._playwright.chromium.launch(headless=True)
+            self._browser = self._playwright.chromium.launch(
+                headless=not self.visible, chromium_sandbox=self.visible
+            )
             context_options = dict(
                 service_workers="block",
                 accept_downloads=False,
@@ -539,6 +544,7 @@ def navigate_controlled_site(
     max_actions: int = 8,
     timeout_seconds: int = 90,
     prepare_booking: bool = False,
+    visible: bool = False,
 ):
     """Run a dynamic DOM/accessibility action loop on the isolated fixture site."""
     declarations = _declarations()
@@ -644,7 +650,9 @@ def navigate_controlled_site(
     if handoffs is not None and owner_id is not None and task_id is not None:
         handoffs.register(owner_id, task_id)
     try:
-        with ControlledBrowser(fixture_dir, storage_state=initial_storage_state) as browser:
+        with ControlledBrowser(
+            fixture_dir, storage_state=initial_storage_state, visible=visible
+        ) as browser:
             initial_state = active(browser)
             if initial_state != "running":
                 return {"status": initial_state, **usage}
